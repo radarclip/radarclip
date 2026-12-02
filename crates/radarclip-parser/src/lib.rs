@@ -237,6 +237,8 @@ fn pass(bytes: &[u8], props: &[&str], other: &[&str], events: &[&str], ticks: Ve
         wanted_ticks: ticks,
         parse_projectiles: grenades,
         parse_grenades: false,
+        parse_weapons: false,
+        vector_props_as_lists: false,
         only_header: false,
         list_props: false,
         only_convars: false,
@@ -272,6 +274,7 @@ fn var_len(col: &VarVec) -> usize {
         VarVec::U64(v) => v.len(),
         VarVec::Bool(v) => v.len(),
         VarVec::String(v) => v.len(),
+        VarVec::StrDict(v) => v.codes.len(),
         _ => 0,
     }
 }
@@ -313,6 +316,7 @@ fn intern_list(table: &mut Vec<Vec<String>>, index: &mut AHashMap<String, u32>, 
 fn str_at(col: Option<&VarVec>, i: usize) -> Option<&str> {
     match col? {
         VarVec::String(v) => v.get(i).and_then(|s| s.as_deref()),
+        VarVec::StrDict(v) => v.get(i),
         _ => None,
     }
 }
