@@ -99,12 +99,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
-name = "bitter"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f777c49153c6244286ce2e3ba0352295c4cbfe4b3368bedf7ec8ffe9dc5920d7"
-
-[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -220,7 +214,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 [[package]]
 name = "csgoproto"
 version = "0.1.5"
-source = "git+https://github.com/radarclip/demoparser?rev=d2e23e0608fe75a352a0fb48f0c7c68428f7775c#d2e23e0608fe75a352a0fb48f0c7c68428f7775c"
+source = "git+https://github.com/radarclip/demoparser?rev=c08792adffb19ff8b021fe4e0ca30d7617e62012#c08792adffb19ff8b021fe4e0ca30d7617e62012"
 dependencies = [
  "phf",
  "prost",
@@ -490,11 +484,10 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "parser"
 version = "0.1.1"
-source = "git+https://github.com/radarclip/demoparser?rev=d2e23e0608fe75a352a0fb48f0c7c68428f7775c#d2e23e0608fe75a352a0fb48f0c7c68428f7775c"
+source = "git+https://github.com/radarclip/demoparser?rev=c08792adffb19ff8b021fe4e0ca30d7617e62012#c08792adffb19ff8b021fe4e0ca30d7617e62012"
 dependencies = [
  "ahash",
  "bit_reverse",
- "bitter",
  "bytes",
  "csgoproto",
  "derive_more",
