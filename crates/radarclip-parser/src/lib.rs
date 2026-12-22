@@ -488,6 +488,39 @@ fn derive_missing(events: &mut Vec<GameEvent>, players: &[PlayerInfo], samples: 
     }
 }
 
+/// `player_blind` names people by userid only, without their pawn, and every bot has userid 0,
+/// like the first player: a bot's blind goes to that player, or to the person who plays on as the
+/// bot. Where bots play, take the victim from the flash duration in the samples, and the thrower
+/// from the pop of the same flash, which has the pawn.
+fn credit_blinds(events: &mut [GameEvent], players: &[PlayerInfo], samples: &[Vec<Option<Raw>>]) {
+    if !players.iter().any(|p| p.key.starts_with("bot:")) {
+        return;
+    }
+    // The new duration can reach the demo up to half a second after the pop.
+    const REACH: usize = 8;
+    let pops: Vec<GameEvent> = events.iter().filter(|e| e.name == "flashbang_detonate").cloned().collect();
+    for e in events.iter_mut().filter(|e| e.name == "player_blind") {
+        let Some(duration) = fnum(e, "blind_duration") else { continue };
+        let from = (e.tick.max(0) / GRID) as usize;
+        let blinded = |p: usize| (from..=from + REACH).any(|k| samples[p].get(k).copied().flatten().is_some_and(|r| r.alive && (r.flash - duration as f32).abs() < 1e-3));
+        let named = player_key(fstr(e, "user_steamid"), fstr(e, "user_name")).and_then(|k| players.iter().position(|p| p.key == k));
+        let victim = if named.is_some_and(blinded) { None } else { (0..players.len()).find(|&p| players[p].key.starts_with("bot:") && blinded(p)) };
+        let pop = pops.iter().find(|x| (x.tick - e.tick).abs() <= 2 && fnum(x, "entityid").is_some() && fnum(x, "entityid") == fnum(e, "entityid"));
+        let mut set = |name: &str, data: Option<Variant>| match e.fields.iter_mut().find(|f| f.name == name) {
+            Some(f) => f.data = data,
+            None => e.fields.push(EventField { name: name.into(), data }),
+        };
+        if let Some(p) = victim {
+            set("user_steamid", Some(Variant::String("0".into())));
+            set("user_name", Some(Variant::String(players[p].name.clone())));
+        }
+        if let Some(x) = pop {
+            set("attacker_steamid", field(x, "user_steamid").cloned());
+            set("attacker_name", field(x, "user_name").cloned());
+        }
+    }
+}
+
 /// Leave out bots that were on a team in no round (only in the warmup, say), so the player list
 /// names only bots that stood in for someone.
 fn drop_idle_bots(players: &mut Vec<PlayerInfo>, samples: &mut Vec<Vec<Option<Raw>>>, rounds: &[Round]) {
@@ -701,6 +734,7 @@ impl Match {
 
         meter.report(Stage::Players, 1.0);
         drop_idle_bots(&mut players, &mut samples, &rounds);
+        credit_blinds(&mut events, &players, &samples);
         derive_missing(&mut events, &players, &samples, &gear, &rounds);
 
         // Pass 3: grenade projectiles, one row per tick of flight.
@@ -1201,6 +1235,35 @@ mod derive_tests {
             ("bomb_begindefuse".into(), 60, Some("2".into())),
             ("bomb_abortdefuse".into(), 72, Some("2".into())),
         ]);
+    }
+
+    /// Every bot has userid 0, like the first player ("1" here), and `player_blind` has no pawn:
+    /// each blind goes to whoever's flash duration it is, thrown by whoever's flash popped.
+    #[test]
+    fn credits_blinds_to_the_bot_not_the_player_with_its_userid() {
+        let mut players: Vec<PlayerInfo> = (1..=2).map(|i| PlayerInfo { key: i.to_string(), name: i.to_string() }).collect();
+        players.extend(["A", "B"].map(|n| PlayerInfo { key: format!("bot:{n}"), name: n.into() }));
+        let row = |flash: f32| vec![raw(0.0, false, false), raw(0.0, false, false), raw(flash, false, false)];
+        let samples = vec![row(1.5), row(0.0), row(2.5), row(3.5)];
+        let text = |n: &str, v: &str| EventField { name: n.into(), data: Some(Variant::String(v.into())) };
+        let num = |name: &str, v: f32| EventField { name: name.into(), data: Some(Variant::F32(v)) };
+        let blind = |duration: f32| {
+            let mut e = event("player_blind", 10, "1");
+            e.fields.extend([text("attacker_steamid", "1"), text("attacker_name", "1"), num("blind_duration", duration), num("entityid", 70.0)]);
+            e
+        };
+        // Bot B threw the flash. The last duration is in no sample: that victim stays as named.
+        let mut pop = event("flashbang_detonate", 10, "0");
+        pop.fields = vec![text("user_steamid", "0"), text("user_name", "B"), num("entityid", 70.0)];
+        let mut events = vec![pop, blind(1.5), blind(2.5), blind(3.5), blind(9.0)];
+        credit_blinds(&mut events, &players, &samples);
+        let got: Vec<_> = events[1..].iter().map(|e| (fstr(e, "user_name").unwrap(), fstr(e, "attacker_name").unwrap())).collect();
+        assert_eq!(got, vec![("1", "B"), ("A", "B"), ("B", "B"), ("1", "B")]);
+
+        // Without bots nothing changes.
+        let mut events = vec![blind(2.5)];
+        credit_blinds(&mut events, &players[..2], &samples[..2]);
+        assert_eq!(fstr(&events[0], "attacker_name"), Some("1"));
     }
 
     /// A loadout that gains the C4 without a real pickup gets one, at the player's position: the
