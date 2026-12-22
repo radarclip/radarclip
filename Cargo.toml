@@ -14,7 +14,7 @@ radarclip-parser = { path = "crates/radarclip-parser" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # demoparser2's parser crate from our fork (branch `radarclip-2026-12`: upstream main + wasm32/protoc fix + progress callback).
-parser = { git = "https://github.com/radarclip/demoparser", rev = "c08792adffb19ff8b021fe4e0ca30d7617e62012" }
+parser = { git = "https://github.com/radarclip/demoparser", rev = "0b0b74c87b2e278427fddfe2ba7938b3b88af56e" }
 ahash = "0.8"
 
 [profile.release]
