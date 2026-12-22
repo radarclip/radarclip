@@ -488,6 +488,21 @@ fn derive_missing(events: &mut Vec<GameEvent>, players: &[PlayerInfo], samples: 
     }
 }
 
+/// Leave out bots that were on a team in no round (only in the warmup, say), so the player list
+/// names only bots that stood in for someone.
+fn drop_idle_bots(players: &mut Vec<PlayerInfo>, samples: &mut Vec<Vec<Option<Raw>>>, rounds: &[Round]) {
+    let plays = |s: &[Option<Raw>]| {
+        rounds.iter().any(|r| {
+            let slots = (r.freeze_end / GRID) as usize..=(r.end / GRID) as usize;
+            slots.filter_map(|i| s.get(i).copied().flatten()).any(|r| r.alive && (r.team == 2 || r.team == 3))
+        })
+    };
+    let keep: Vec<bool> = players.iter().zip(samples.iter()).map(|(p, s)| !p.key.starts_with("bot:") || plays(s)).collect();
+    let (mut a, mut b) = (keep.iter(), keep.iter());
+    players.retain(|_| *a.next().unwrap());
+    samples.retain(|_| *b.next().unwrap());
+}
+
 /// The C4 as the loadout names it.
 const C4: &str = "C4 Explosive";
 
@@ -685,6 +700,7 @@ impl Match {
         }
 
         meter.report(Stage::Players, 1.0);
+        drop_idle_bots(&mut players, &mut samples, &rounds);
         derive_missing(&mut events, &players, &samples, &gear, &rounds);
 
         // Pass 3: grenade projectiles, one row per tick of flight.
@@ -1227,6 +1243,22 @@ mod derive_tests {
             ("bomb_begindefuse".into(), 58, Some("1".into())),
             ("bomb_defused".into(), 99, Some("1".into())),
         ]);
+    }
+
+    /// A bot that stands in for someone is kept; one that is only there in the warmup isn't.
+    /// People stay even when they never played.
+    #[test]
+    fn drops_bots_that_play_no_round() {
+        let info = |key: &str| PlayerInfo { key: key.into(), name: key.into() };
+        let mut players = vec![info("1"), info("bot:warmup"), info("bot:stand-in"), info("2")];
+        let on = |from: usize, to: usize| -> Vec<Option<Raw>> {
+            (0..50).map(|s| raw(0.0, false, false).filter(|_| (from..to).contains(&s)).map(|r| Raw { team: 3, ..r })).collect()
+        };
+        let mut samples = vec![on(0, 50), on(0, 8), on(20, 50), on(0, 0)];
+        let rounds = vec![Round { number: 1, freeze_end: 40, end: 100, winner: None }];
+        drop_idle_bots(&mut players, &mut samples, &rounds);
+        assert_eq!(players.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["1", "bot:stand-in", "2"]);
+        assert_eq!(samples.iter().map(|s| s.iter().flatten().count()).collect::<Vec<_>>(), [50, 30, 0]);
     }
 
     /// A demo that has the events keeps them as they are.

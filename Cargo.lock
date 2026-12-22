@@ -214,7 +214,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 [[package]]
 name = "csgoproto"
 version = "0.1.5"
-source = "git+https://github.com/radarclip/demoparser?rev=c08792adffb19ff8b021fe4e0ca30d7617e62012#c08792adffb19ff8b021fe4e0ca30d7617e62012"
+source = "git+https://github.com/radarclip/demoparser?rev=0b0b74c87b2e278427fddfe2ba7938b3b88af56e#0b0b74c87b2e278427fddfe2ba7938b3b88af56e"
 dependencies = [
  "phf",
  "prost",
@@ -484,7 +484,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "parser"
 version = "0.1.1"
-source = "git+https://github.com/radarclip/demoparser?rev=c08792adffb19ff8b021fe4e0ca30d7617e62012#c08792adffb19ff8b021fe4e0ca30d7617e62012"
+source = "git+https://github.com/radarclip/demoparser?rev=0b0b74c87b2e278427fddfe2ba7938b3b88af56e#0b0b74c87b2e278427fddfe2ba7938b3b88af56e"
 dependencies = [
  "ahash",
  "bit_reverse",
