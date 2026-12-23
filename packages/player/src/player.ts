@@ -58,6 +58,41 @@ export interface HudParts {
   player?: boolean
 }
 
+type Kill = Extract<Event, { type: 'kill' }>
+
+/**
+ * The compact feed's rows at tick `t`, oldest first: two, or three while kills come quickly. The
+ * oldest row without the focus player goes first, but never the kill that just came in. Replayed
+ * from the first kill each time, so seeking gives the same rows as playing and a row that gave way
+ * never comes back.
+ */
+export function smallFeed(kills: Kill[], t: number, tickrate: number, focus: number | undefined): Kill[] {
+  let rows: Kill[] = []
+  const trim = (max: number) => {
+    while (rows.length > max) {
+      const other = rows.slice(0, -1).findIndex((e) => focus == null || (e.attacker !== focus && e.victim !== focus))
+      rows.splice(Math.max(0, other), 1)
+    }
+  }
+  const advance = (to: number) => {
+    const expire = (at: number) => (rows = rows.filter((e) => e.t > at - SMALL_FEED * tickrate))
+    const quiet = rows.length ? rows[rows.length - 1].t + SMALL_FEED_BUSY * tickrate : Infinity
+    if (to >= quiet) {
+      expire(quiet)
+      trim(2)
+    }
+    expire(to)
+  }
+  for (const e of kills) {
+    if (e.t > t) break
+    advance(e.t)
+    rows.push(e)
+    trim(3)
+  }
+  advance(t)
+  return rows
+}
+
 const hudParts = (hud: boolean | HudParts | undefined): Required<HudParts> =>
   hud === false
     ? { clock: false, killFeed: false, marks: false, player: false }
@@ -181,6 +216,9 @@ const CONE = 32 // degrees either side of where a player looks
 const CONE_LEN = 7.2 // cone length in player radii (the focus player's: 9.2)
 const KILL_LINE = 1.5
 const FEED = 5
+const SMALL_MAP = 520 // CSS px: maps narrower than this get the compact kill feed
+const SMALL_FEED = 3.5 // seconds a kill stays in the compact feed
+const SMALL_FEED_BUSY = 2 // seconds after the latest kill in which the compact feed may hold a third row
 const DMG_GAP = 1 // seconds between hits that still add to the same total
 const DMG_SHOW = 1.6 // seconds a total stays after its last hit (the last 0.4 s fading)
 const LABEL_FADE = 200 // ms for a label to fade out when something covers its spot, or back in
@@ -1836,7 +1874,10 @@ export class RadarclipPlayer {
     // Kill feed, in the game's order: [blind] attacker [+ flash assister] weapon [no-scope, smoke,
     // wallbang, headshot] victim. Names keep their side colours; the focus player's rows get an outline.
     const focusIx = r.clip.focus[0]
-    const H_ROW = 22 * k, ICON_H = 14 * k, SYM = 13 * k, GAP = 6 * k
+    // Small maps get a compact feed: fewer, smaller and shorter-lived rows without the assister's name.
+    const small = f.cssW > 0 && f.cssW < SMALL_MAP
+    const TEXT = small ? 10.5 : 12
+    const H_ROW = (small ? 18 : 22) * k, ICON_H = (small ? 12 : 14) * k, SYM = (small ? 11 : 13) * k, GAP = (small ? 5 : 6) * k
     const symbol = (name: keyof typeof SYMBOL, x: number, cy: number) => {
       const img = this.icon(name)
       if (img) {
@@ -1866,23 +1907,23 @@ export class RadarclipPlayer {
     }
     // The feed stays in the top-right corner. A row that would reach the clock gets narrower
     // instead: first without the assister's name, then with shorter and shorter names. Weapon and
-    // kill icons always stay. On narrow maps names start at 10 characters.
-    const narrow = f.cssW > 0 && f.cssW < 520
+    // kill icons always stay. On small maps names start at 10 characters, on phones at 7.
     const clip = (name: string, max: number) => ([...name].length > max ? [...name].slice(0, max - 1).join('') + '…' : name)
     let y = pad
-    for (const e of this.kills) {
-      if (!hud.killFeed) break
-      if (e.t > t || e.t <= t - FEED * r.tickrate) continue
+    const rows = !hud.killFeed ? []
+      : small ? smallFeed(this.kills, t, r.tickrate, focusIx)
+      : this.kills.filter((e) => e.t <= t && e.t > t - FEED * r.tickrate)
+    for (const e of rows) {
       type Part = { w: number; draw: (x: number, cy: number) => void }
       const build = (maxName: number, assisterName: boolean): Part[] => {
         const parts: Part[] = []
         const name = (ix: number | undefined, fallback: string) => {
           const full = ix != null ? r.players[ix]?.name ?? fallback : fallback
           const str = clip(full, maxName)
-          font(12, ix === focusIx ? 600 : 500)
+          font(TEXT, ix === focusIx ? 600 : 500)
           const w = g.measureText(str).width
           const bold = ix === focusIx
-          parts.push({ w, draw: (x, cy) => { font(12, bold ? 600 : 500); g.fillStyle = ix != null ? this.sideColor(ix) : this.theme.muted; g.fillText(str, x, cy) } })
+          parts.push({ w, draw: (x, cy) => { font(TEXT, bold ? 600 : 500); g.fillStyle = ix != null ? this.sideColor(ix) : this.theme.muted; g.fillText(str, x, cy) } })
         }
         const sym = (n: keyof typeof SYMBOL) => parts.push({ w: SYM, draw: (x, cy) => symbol(n, x, cy) })
         const picture = (weapon: string, h: number, mirror: boolean) => {
@@ -1904,16 +1945,16 @@ export class RadarclipPlayer {
         name(e.attacker, 'world')
         // Without the assister's name a plain assist is left out; a flash assist keeps its icon.
         if (e.assister != null && (assisterName || e.flashassist)) {
-          font(12, 500)
+          font(TEXT, 500)
           const plus = '+'
-          parts.push({ w: g.measureText(plus).width, draw: (x, cy) => { font(12, 500); g.fillStyle = this.theme.muted; g.fillText(plus, x, cy) } })
+          parts.push({ w: g.measureText(plus).width, draw: (x, cy) => { font(TEXT, 500); g.fillStyle = this.theme.muted; g.fillText(plus, x, cy) } })
           if (e.flashassist && !picture('flashbang_assist', SYM, false)) sym('blind')
           if (assisterName) name(e.assister, '')
         }
         if (!picture(e.weapon, ICON_H, true)) {
           const w = weaponName(e.weapon)
-          font(12, 500)
-          parts.push({ w: g.measureText(w).width, draw: (x, cy) => { font(12, 500); g.fillStyle = this.theme.muted; g.fillText(w, x, cy) } })
+          font(TEXT, 500)
+          parts.push({ w: g.measureText(w).width, draw: (x, cy) => { font(TEXT, 500); g.fillStyle = this.theme.muted; g.fillText(w, x, cy) } })
         }
         if (e.noscope) sym('noscope')
         if (e.smoke) sym('smoke')
@@ -1924,9 +1965,10 @@ export class RadarclipPlayer {
       }
       const width = (parts: Part[]) => parts.reduce((a, p) => a + p.w, 0) + GAP * (parts.length - 1) + 16 * k
       const room = (y < clockBottom + 2 * k ? W - pad - (clockRight + 8 * k) : W - 2 * pad)
-      const first = narrow ? 10 : Infinity
-      const tries: [number, boolean][] = [[first, true], [first, false], [10, false], [8, false], [6, false], [4, false]]
-      let parts = build(first, true)
+      const first = !small ? Infinity : f.cssW < 400 ? 7 : 10
+      const tries = ([[first, !small], [first, false], [10, false], [8, false], [6, false], [4, false]] as [number, boolean][])
+        .filter(([max]) => max <= first)
+      let parts: Part[] = []
       for (const [max, assister] of tries) {
         parts = build(max, assister)
         if (width(parts) <= room) break
