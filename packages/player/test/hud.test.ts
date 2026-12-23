@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readClip, type Clip } from '@radarclip/format'
 import { describe, expect, it } from 'vitest'
-import { RadarclipPlayer, wrap } from '../src/player.js'
+import { RadarclipPlayer, smallFeed, wrap } from '../src/player.js'
 
 // 7 px per character, like a narrow 12px face.
 const measure = (s: string) => [...s].length * 7
@@ -108,4 +108,46 @@ it('wraps a long mark label within the canvas', async () => {
   expect(lines.length).toBeGreaterThan(1)
   // Pill padding 30 px and 8 px insets on both sides: lines stay within 300 − 46.
   for (const l of lines) expect(measure(l)).toBeLessThanOrEqual(300 - 46)
+})
+
+describe('compact kill feed', () => {
+  // At 1 tick per second; `me` is player 0.
+  const kill = (t: number, attacker: number, victim = 9) => ({ type: 'kill' as const, t, attacker, victim, weapon: 'ak47', hs: false, x: 0, y: 0, z: 0 })
+  const rows = (kills: ReturnType<typeof kill>[], t: number) => smallFeed(kills, t, 1, 0).map((e) => e.t)
+
+  it('holds three rows while kills come quickly, two once it is quiet', () => {
+    const kills = [kill(10, 1), kill(10.4, 2), kill(10.8, 3), kill(11, 4)]
+    expect(rows(kills, 10.9)).toEqual([10, 10.4, 10.8])
+    expect(rows(kills, 11)).toEqual([10.4, 10.8, 11])
+    expect(rows(kills, 12.9)).toEqual([10.4, 10.8, 11])
+    expect(rows(kills, 13)).toEqual([10.8, 11])
+    expect(rows(kills, 14.4)).toEqual([11])
+    expect(rows(kills, 14.5)).toEqual([])
+  })
+
+  it('keeps the focus player before others, but always shows the latest kill', () => {
+    const kills = [kill(10, 0), kill(10.2, 1), kill(10.4, 0), kill(10.6, 2)]
+    expect(rows(kills, 10.6)).toEqual([10, 10.4, 10.6])
+    expect(rows([kill(10, 0), kill(10.1, 0), kill(10.2, 3, 0), kill(10.3, 1)], 10.3)).toEqual([10.1, 10.2, 10.3])
+  })
+
+  it('never brings back a row that gave way', () => {
+    const kills = [kill(10, 0), kill(11, 1), kill(11.2, 0), kill(11.4, 2)]
+    expect(rows(kills, 11.4)).toEqual([10, 11.2, 11.4])
+    expect(rows(kills, 13.6)).toEqual([11.2, 11.4])
+  })
+
+  it('leaves the assister out on small maps only, and shortens names more on phones', async () => {
+    const clip = await ancient()
+    const e = clip.events.find((e) => e.type === 'kill')!
+    if (e.type !== 'kill' || e.attacker == null) throw new Error('fixture has no kill')
+    const assister = clip.players.findIndex((_, i) => i !== e.attacker && i !== e.victim)
+    clip.events = [{ ...e, t: 3821, assister }]
+    clip.marks = []
+    clip.players[e.attacker].name = 'Schlangenbiss'
+    const feed = (width: number) => at(clip, 3830 / 64, width)
+    expect(await feed(640)).toContain('+')
+    expect(await feed(432)).not.toContain('+')
+    expect(await feed(343)).toContain('Schlan…')
+  })
 })
