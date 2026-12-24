@@ -82,6 +82,7 @@ fn match_fixture_detail_fits_its_clips() {
         let d = r.detail.as_ref().unwrap_or_else(|| panic!("round {} has no detail", r.number));
         let n = r.clip.players.len();
         assert_eq!(d.players.len(), n, "round {}", r.number);
+        assert!(r.clip.gear.is_empty() && r.clip.players.iter().all(|p| p.track.gear.is_empty()), "round {}: gear stored twice", r.number);
         for p in &d.players {
             for (name, list) in [("gear", &p.gear), ("money", &p.money), ("equip", &p.equip), ("helmet", &p.helmet), ("kit", &p.kit), ("seen", &p.seen)] {
                 assert_eq!(list.len() % 2, 0, "round {} {name}: odd change list", r.number);

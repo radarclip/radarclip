@@ -21,6 +21,9 @@ export interface Clip {
   marks: Mark[]
   places: string[]
   weapons: string[]
+  /** Loadouts by index: item names as the game calls them, sorted. Left out when the clip doesn't
+   *  know what players carry (older clips, and a match's rounds: their `detail` has it). */
+  gear?: string[][]
   players: Player[]
   events: Event[]
   nades: Nade[]
@@ -61,6 +64,12 @@ export interface Track {
   armor: number[]
   weapon: number[]
   place: number[]
+  /** Index into `Clip.gear`; none known before the first entry. */
+  gear?: number[]
+  /** 0 or 1; 0 before the first entry, left out when never 1. */
+  helmet?: number[]
+  /** Defuse kit, like `helmet`. */
+  kit?: number[]
 }
 
 interface Pos {

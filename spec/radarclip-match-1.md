@@ -36,13 +36,16 @@ two-round reference file (names and ids anonymised).
   one player across rounds; `rounds[].keys` maps each clip player to it.
 - `rounds[].clip` covers the whole round, from freeze end to a few seconds after the round end,
   with the encoder's default quantisation and tolerance, no focus and no marks.
+- `rounds[].clip` leaves out the clip's optional `gear`, `helmet` and `kit`: the round's `detail`
+  holds them, and a match stores nothing twice.
 - `parser` lets an app tell a file from an older parser apart and offer to parse the demo again
   for details it has learned since (new optional clip fields, for example).
 
 ## Detail
 
 `rounds[].detail` (optional) holds what a replay doesn't have to draw but an analysis or a HUD can
-use. It lives next to the clip, not in it, so moments cut from a round stay as small as before.
+use. It lives next to the clip, not in it. Of it, a moment cut from the round carries only what its
+players have on them (loadout, helmet, kit), and only when the cut is given the detail.
 
 ```jsonc
 "detail": {
@@ -83,8 +86,13 @@ A moment cut out of a stored round follows the same rules as one cut from the de
 the first at or after the start; kills, a plant, smokes or fires still burning, plant and defuse
 attempts still running and the last bomb pickup or drop from earlier in the round stay; hurts, blinds, pops, shots, knife swings, Zeus shots and grenade flights only inside the window. Tracks are
 re-encoded from the decoded frames with a 1-unit / 1° tolerance, so positions stay within a unit
-of the stored round. The reference implementation is `radarclip_core::cut`, in the browser
-`cutClip()` from `radarclip-wasm`.
+of the stored round.
+
+What players carry comes from the round's `detail`: its `gear`, `helmet` and `kit` lists become the
+clip's, on the cut's frames, only while the player is alive and with only the loadouts someone
+carries in the cut. That holds for a cut of the whole round too. Without the detail the cut has
+none of the three and is otherwise the same. The reference implementation is `radarclip_core::cut`, in the browser
+`cutClip(clip, request, detail)` from `radarclip-wasm`; in Rust `Clip::with_detail` before `cut`.
 
 ## Versioning
 

@@ -1,7 +1,7 @@
 //! Cutting a moment out of a stored full round must give what cutting from the demo gives:
 //! the same positions (within a unit), the same window rules for events.
 
-use radarclip_core::{cut, decode_track, Area, Clip, Cut, Event, Shots};
+use radarclip_core::{cut, decode_track, Area, Clip, Cut, Event, MatchFile, Shots};
 
 fn nuke() -> Clip {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/nuke-r2-full.radarclip.json");
@@ -148,4 +148,71 @@ fn knife_and_zeus_are_optional_and_cut_to_the_window() {
     let part = cut(&round, &Cut { from: 10 * tr, to: 20 * tr, ..Default::default() }).unwrap();
     assert_eq!(part.knife, Shots { t: vec![12 * tr], p: vec![0], yaw: vec![90] });
     assert_eq!(part.zeus, Shots { t: vec![18 * tr], p: vec![3], yaw: vec![0] });
+}
+
+fn nuke_match() -> MatchFile {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/fixtures/nuke-r1-2.radarclip-match.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The value of a detail list at a frame, `before` ahead of its first entry.
+fn held(list: &[i64], frame: usize, before: i64) -> i64 {
+    list.chunks(2).take_while(|c| c[0] <= frame as i64).last().map_or(before, |c| c[1])
+}
+
+/// Every cut of a stored round with its detail (from the start, on and between frames, the whole
+/// round) says the same about every living player as the detail at that tick.
+#[test]
+fn carries_gear_helmet_and_kit_like_the_round() {
+    let (mut helmets, mut kits) = (0, 0);
+    for r in nuke_match().rounds {
+        let detail = r.detail.as_ref().unwrap();
+        let tr = r.clip.tickrate as f32;
+        for (from, to) in [(0.0, 10.0), (12.0, 24.0), (17.33, 29.1), (0.0, 1000.0)] {
+            let c = Cut { from: (from * tr) as i64, to: (to * tr) as i64, ..Default::default() };
+            let part = cut(&r.clip.clone().with_detail(detail).unwrap(), &c).unwrap();
+            let offset = ((part.start - r.clip.start) / part.step as i64) as usize;
+            let mut used = vec![false; part.gear.len()];
+            for (p, d) in part.players.iter().zip(&detail.players) {
+                for (f, s) in decode_track(&p.track, part.frames, part.quant).iter().enumerate() {
+                    let Some(s) = s else { continue };
+                    assert_eq!(part.gear[s.gear as usize], detail.gear[held(&d.gear, offset + f, -1) as usize]);
+                    assert_eq!((s.helmet, s.kit), (held(&d.helmet, offset + f, 0) == 1, held(&d.kit, offset + f, 0) == 1));
+                    used[s.gear as usize] = true;
+                    helmets += s.helmet as u32;
+                    kits += s.kit as u32;
+                }
+            }
+            assert!(used.iter().all(|&u| u), "loadouts nobody carries in the cut are left out");
+            // Cutting without the detail gives the same clip minus the three.
+            let mut bare = part;
+            bare.gear.clear();
+            for p in &mut bare.players {
+                (p.track.gear, p.track.helmet, p.track.kit) = (vec![], vec![], vec![]);
+            }
+            assert_eq!(bare, cut(&r.clip, &c).unwrap());
+        }
+    }
+    assert!(helmets > 0 && kits > 0, "the reference rounds have both");
+}
+
+#[test]
+fn clips_without_gear_stay_without() {
+    let r = nuke_match().rounds.remove(0);
+    let json = serde_json::to_string(&cut(&r.clip, &Cut { from: 0, to: 640, ..Default::default() }).unwrap()).unwrap();
+    assert!(!json.contains("\"gear\"") && !json.contains("\"helmet\""));
+    let mut detail = r.detail.unwrap();
+    detail.players.pop();
+    assert!(r.clip.with_detail(&detail).is_err(), "a detail of another round is refused");
+}
+
+/// A cut of a clip that carries it keeps it, without the match.
+#[test]
+fn recutting_a_clip_keeps_what_players_carry() {
+    let round = nuke();
+    let whole = cut(&round, &Cut { from: 0, to: 100_000, ..Default::default() }).unwrap();
+    assert_eq!(whole.gear, round.gear);
+    let part = cut(&round, &Cut { from: 1280, to: 1920, ..Default::default() }).unwrap();
+    assert!(!part.gear.is_empty() && part.gear.len() < round.gear.len());
+    assert!(part.players.iter().any(|p| p.track.gear.first() == Some(&0)), "held from the first frame");
 }

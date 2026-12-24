@@ -57,6 +57,7 @@ Browsers decode `.radarclip` with `new DecompressionStream("deflate-raw")`.
   "marks": [{"t": 3821, "label": "kill at Shop"}],  // the player opens at the first mark
   "places": ["BombsiteA", "CTSpawn"],               // map place names, by index
   "weapons": ["AK-47", "knife"],                    // active weapon names, by index
+  "gear": [["AK-47", "Flashbang", "Flashbang", "knife_t"]],  // optional: loadouts, by index
   "players": [ … ],
   "events": [ … ],
   "nades": [ … ],
@@ -86,7 +87,10 @@ Left out when empty.
     "hp":     [0, 100, 57, 73],      // change list: health
     "armor":  [0, 100],              // change list: armour
     "weapon": [0, 1, 40, 0],         // change list: index into `weapons`
-    "place":  [0, 5, 12, 0]          // change list: index into `places`
+    "place":  [0, 5, 12, 0],         // change list: index into `places`
+    "gear":   [0, 0, 31, 1],         // optional change list: index into the clip's `gear`
+    "helmet": [0, 1],                // optional change list: 0 or 1
+    "kit":    [24, 1]                // optional change list: defuse kit, 0 or 1
   }
 }
 ```
@@ -97,6 +101,18 @@ drop frames that interpolation reproduces within a tolerance (the reference enco
 6°), so a player who stands still or runs straight costs almost nothing.
 
 Decoding a yaw: `yaw_deg = wrap(Σ yaw * quant.yaw)` with `wrap` into [-180, 180).
+
+### What players carry
+
+`gear`, `helmet` and `kit` are optional. The top-level `gear` lists each loadout once: every item a
+player has on them, named as the game calls it and sorted; a second flashbang appears twice, the
+bomb is `C4 Explosive`, knives keep their skin's name. A track's `gear` points into it.
+
+Before a list's first entry a player has no known loadout, no helmet and no kit, so a list that
+would only say that is left out. A clip without the top-level `gear` doesn't know what players
+carry (it was made before these fields, or is a round inside a
+[match file](radarclip-match-1.md#detail), which keeps them in its detail): show only the weapon in
+hand and the armour then.
 
 ## Events
 

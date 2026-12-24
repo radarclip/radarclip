@@ -124,6 +124,12 @@ fn run(cli: Cli) -> Result<(), String> {
             let text = std::fs::read_to_string(&clip).map_err(|e| format!("{}: {e}", clip.display()))?;
             let c: radarclip_core::Clip = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let r2 = |v: f32| (v as f64 * 100.0).round() / 100.0;
+            // Clips that know what players carry get three more columns.
+            let gear = !c.gear.is_empty();
+            let mut columns = vec!["x", "y", "z", "yaw", "hp", "armor", "weapon", "place"];
+            if gear {
+                columns.extend(["gear", "helmet", "kit"]);
+            }
             let players: Vec<Vec<serde_json::Value>> = c
                 .players
                 .iter()
@@ -132,12 +138,13 @@ fn run(cli: Cli) -> Result<(), String> {
                         .into_iter()
                         .map(|s| match s {
                             None => serde_json::Value::Null,
+                            Some(s) if gear => serde_json::json!([r2(s.x), r2(s.y), r2(s.z), r2(s.yaw), s.hp, s.armor, s.weapon, s.place, s.gear, s.helmet as u8, s.kit as u8]),
                             Some(s) => serde_json::json!([r2(s.x), r2(s.y), r2(s.z), r2(s.yaw), s.hp, s.armor, s.weapon, s.place]),
                         })
                         .collect()
                 })
                 .collect();
-            println!("{}", serde_json::json!({ "columns": ["x", "y", "z", "yaw", "hp", "armor", "weapon", "place"], "players": players }));
+            println!("{}", serde_json::json!({ "columns": columns, "players": players }));
         }
         Command::Clip { demo, round, from, to, focus, mark, title, step, anonymize, output, pretty } => {
             let m = load(&demo)?;
