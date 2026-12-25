@@ -7,6 +7,14 @@ A demo is 200–350 MB and needs a full viewer. A radarclip holds only what a 2D
 a whole round ~10 KB, a whole match ~200 KB. Small enough to keep, embed in a page, or send to
 your team.
 
+**Try it: [radarclip.app](https://radarclip.app)** opens a CS2 demo as a 2D replay in your
+browser, free and without uploading the demo. Cut a moment into a clip to share or embed, or
+get an AI review of your match. No demo at hand? Watch the
+[sample match](https://radarclip.app/match/sample).
+
+This repository is the open-source engine behind it: the clip format, the demo parser and the
+player.
+
 | What | Size |
 | --- | --- |
 | CS2 demo of one match (`.dem`) | 200–340 MB |
@@ -42,7 +50,8 @@ For comparison, `gzip -9` gets the 293 MB Nuke demo only down to 203 MB.
   game files, with `OVERRIDES` in that script where players say something else ("CT Spawn", not
   the game's "CT Start").
 - **Viewer:** [radarclip.github.io/radarclip](https://radarclip.github.io/radarclip/) — drop a demo,
-  watch every round. Parsed in your browser, never uploaded (`apps/viewer`).
+  watch every round. Parsed in your browser, never uploaded (`apps/viewer`). A bare example of the
+  engine; for clips, sharing and match reviews use [radarclip.app](https://radarclip.app).
 - **Radars:** `@radarclip/radars` knows every map's overview transform and where to load its radar.
 - **Navigation:** `@radarclip/nav` reads a map's navigation mesh: the area under a position,
   walking routes and the fastest time between two spots, callouts per area learned from demos.
