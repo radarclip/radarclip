@@ -20,13 +20,15 @@ describe.each(fixtures)('%s', (file) => {
           expect(p.alive[f], `player ${i} frame ${f}`).toBe(0)
           continue
         }
-        const [x, y, z, yaw, hp, armor, weapon, place] = want
+        // Clips that know what players carry have three more columns.
+        const [x, y, z, yaw, hp, armor, weapon, place, gear = -1, helmet = 0, kit = 0] = want
         expect(p.alive[f], `player ${i} frame ${f}`).toBe(1)
         expect(Math.abs(p.x[f] - x)).toBeLessThan(0.05)
         expect(Math.abs(p.y[f] - y)).toBeLessThan(0.05)
         expect(Math.abs(p.z[f] - z)).toBeLessThan(0.05)
         expect(Math.abs(((p.yaw[f] - yaw + 540) % 360) - 180)).toBeLessThan(0.05)
         expect([p.hp[f], p.armor[f], p.weapon[f], p.place[f]]).toEqual([hp, armor, weapon, place])
+        expect([p.gear[f], p.helmet[f], p.kit[f]], `player ${i} frame ${f}`).toEqual([gear, helmet, kit])
       }
     })
   })
@@ -127,5 +129,43 @@ describe('knife and zeus', () => {
     const clip = JSON.parse(text)
     clip.knife = { t: [1, 2], p: [0], yaw: [0, 0] }
     await expect(readClip(JSON.stringify(clip))).rejects.toThrow('knife arrays differ in length')
+  })
+})
+
+describe('what players carry', () => {
+  const read = (file: string) => JSON.parse(readFileSync(join(dir, file), 'utf8'))
+  const nuke = () => read('nuke-r2-full.radarclip.json')
+
+  it('comes with a player\'s state', async () => {
+    const r = decode(await readClip(JSON.stringify(nuke())))
+    const states = r.players.map((p) => stateAt(r, p.index, r.start + 10 * r.step)!)
+    expect(states.every((s) => s.gear.length > 0)).toBe(true)
+    expect(states.some((s) => s.helmet)).toBe(true)
+    expect(states.some((s) => s.kit)).toBe(true)
+  })
+
+  it('is empty in a clip made before it', async () => {
+    const clip = read('ancient-r7-short.radarclip.json')
+    expect(clip.gear).toBeUndefined()
+    const r = decode(await readClip(JSON.stringify(clip)))
+    const p = r.players.findIndex((pl) => pl.alive[0])
+    expect(stateAt(r, p, r.start)).toMatchObject({ gear: [], helmet: false, kit: false })
+  })
+
+  it('is checked', async () => {
+    const refuses = async (change: (c: ReturnType<typeof nuke>) => void, why: RegExp) => {
+      const clip = nuke()
+      change(clip)
+      await expect(readClip(JSON.stringify(clip))).rejects.toThrow(why)
+    }
+    await refuses((c) => { c.gear = 'AK-47' }, /gear must list/)
+    await refuses((c) => { c.gear[0] = [7] }, /gear must list/)
+    await refuses((c) => { delete c.gear }, /broken gear list/)
+    await refuses((c) => { c.players[0].track.gear = [0, c.gear.length] }, /broken gear list/)
+    await refuses((c) => { c.players[0].track.gear = [0] }, /broken gear list/)
+    await refuses((c) => { c.players[0].track.gear = [5, 0, 5, 1] }, /broken gear list/)
+    await refuses((c) => { c.players[0].track.gear = [c.frames, 0] }, /broken gear list/)
+    await refuses((c) => { c.players[0].track.helmet = [0, 2] }, /broken helmet or kit/)
+    await refuses((c) => { c.players[0].track.kit = { 0: 1 } }, /broken helmet or kit/)
   })
 })

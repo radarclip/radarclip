@@ -80,8 +80,9 @@ for a share image; the view on screen stays as it is. Colours via `--radarclip-c
 With `select: true` (or `<radarclip-player select>`) a click or tap selects a player: white corner brackets
 and their HP, armor and weapon small in the bottom-right corner; players stacked on one spot open
 a list to pick from, and Esc on the element clears it. `p.select(index | null)`, `p.selected` and
-`state.selected` (with a `'select'` event) drive it from outside. Pass the match's detail for the
-round, `p.load(round.clip, round.detail)`, and the HUD also shows grenades, kit and helmet.
+`state.selected` (with a `'select'` event) drive it from outside. The HUD also shows grenades,
+kit and helmet when the clip carries them; a round of a match file doesn't, so pass its detail:
+`p.load(round.clip, round.detail)`.
 
 Kill-feed icons are the game's own, loaded from jsDelivr. To serve them yourself, copy
 counter-strike-icons' `cs2/panorama/images/` (`icons/equipment/`, `hud/deathnotice/`) and set

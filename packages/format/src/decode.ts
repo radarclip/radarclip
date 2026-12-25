@@ -17,6 +17,12 @@ export interface DecodedPlayer {
   weapon: Int16Array
   /** Index into `places`, -1 for none. */
   place: Int16Array
+  /** Index into the clip's `gear`, -1 when not known. */
+  gear: Int16Array
+  /** 0 or 1. */
+  helmet: Int16Array
+  /** Defuse kit, 0 or 1. */
+  kit: Int16Array
 }
 
 export interface DecodedNade {
@@ -63,6 +69,11 @@ export interface PlayerState {
   armor: number
   weapon: string
   place: string
+  /** Everything the player carries; empty when the clip doesn't know. */
+  gear: string[]
+  helmet: boolean
+  /** Defuse kit. */
+  kit: boolean
 }
 
 export const wrapDeg = (a: number) => ((((a + 180) % 360) + 360) % 360) - 180
@@ -80,6 +91,7 @@ function decodeTrack(index: number, name: string, side: Side, tr: Track, n: numb
     x: new Float32Array(n).fill(NaN), y: new Float32Array(n).fill(NaN), z: new Float32Array(n).fill(NaN),
     yaw: new Float32Array(n).fill(NaN), alive: new Uint8Array(n),
     hp: new Int16Array(n).fill(-1), armor: new Int16Array(n).fill(-1), weapon: new Int16Array(n).fill(-1), place: new Int16Array(n).fill(-1),
+    gear: new Int16Array(n).fill(-1), helmet: new Int16Array(n), kit: new Int16Array(n),
   }
   let state = 0
   let j = 0
@@ -108,8 +120,8 @@ function decodeTrack(index: number, name: string, side: Side, tr: Track, n: numb
   }
   for (let i = 0; i < k.length; i++) if (k[i] < n && p.alive[k[i]] && Number.isNaN(p.x[k[i]])) set(k[i], i, i, 0)
 
-  const apply = (list: number[], out: Int16Array) => {
-    let v = -1
+  const apply = (list: number[], out: Int16Array, before = -1) => {
+    let v = before
     let c = 0
     for (let f = 0; f < n; f++) {
       while (c < list.length && list[c] <= f) {
@@ -123,6 +135,9 @@ function decodeTrack(index: number, name: string, side: Side, tr: Track, n: numb
   apply(tr.armor, p.armor)
   apply(tr.weapon, p.weapon)
   apply(tr.place, p.place)
+  apply(tr.gear ?? [], p.gear)
+  apply(tr.helmet ?? [], p.helmet, 0)
+  apply(tr.kit ?? [], p.kit, 0)
   for (let f = 0; f < n; f++) if (Number.isNaN(p.x[f])) p.alive[f] = 0
   return p
 }
@@ -180,5 +195,8 @@ export function stateAt(r: Replay, player: number, t: number): PlayerState | nul
     armor: p.armor[near],
     weapon: r.clip.weapons[p.weapon[near]] ?? '',
     place: r.clip.places[p.place[near]] ?? '',
+    gear: r.clip.gear?.[p.gear[near]] ?? [],
+    helmet: p.helmet[near] === 1,
+    kit: p.kit[near] === 1,
   }
 }

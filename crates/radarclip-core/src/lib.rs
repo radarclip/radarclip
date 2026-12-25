@@ -151,6 +151,10 @@ pub struct Clip {
     pub marks: Vec<Mark>,
     pub places: Vec<String>,
     pub weapons: Vec<String>,
+    /// Loadouts by index (see `Track::gear`), item names as in `Detail::gear`. Empty when the clip
+    /// doesn't know what players carry: older clips, and a match's rounds (their `Detail` has it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gear: Vec<Vec<String>>,
     pub players: Vec<Player>,
     pub events: Vec<Event>,
     pub nades: Vec<Nade>,
@@ -223,6 +227,77 @@ pub struct Track {
     pub armor: Vec<i64>,
     pub weapon: Vec<i64>,
     pub place: Vec<i64>,
+    /// Change list: index into `Clip::gear`, -1 (none known) before the first entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gear: Vec<i64>,
+    /// Change list: helmet, 0 or 1; 0 before the first entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub helmet: Vec<i64>,
+    /// Change list: defuse kit, 0 or 1; 0 before the first entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kit: Vec<i64>,
+}
+
+impl Clip {
+    /// The clip with what its players carry (loadouts, helmet, kit) taken from the match's detail
+    /// for the same round. `detail` must be on the clip's own frames, so add it to a stored round
+    /// before cutting. Match files keep it in the detail only, so nothing is stored twice.
+    pub fn with_detail(mut self, detail: &Detail) -> Result<Clip, String> {
+        if detail.players.len() != self.players.len() {
+            return Err(format!("the detail has {} players, the clip {}", detail.players.len(), self.players.len()));
+        }
+        self.gear = detail.gear.clone();
+        for (p, d) in self.players.iter_mut().zip(&detail.players) {
+            let alive: Vec<bool> = decode_track(&p.track, self.frames, self.quant).iter().map(Option::is_some).collect();
+            p.track.gear = while_alive(&d.gear, &alive, -1);
+            p.track.helmet = while_alive(&d.helmet, &alive, 0);
+            p.track.kit = while_alive(&d.kit, &alive, 0);
+        }
+        self.compact_gear();
+        Ok(self)
+    }
+
+    /// Keep only the loadouts someone carries, in the order they first appear.
+    fn compact_gear(&mut self) {
+        let mut used: Vec<i64> = vec![];
+        for p in &mut self.players {
+            for c in p.track.gear.chunks_exact_mut(2) {
+                if c[1] < 0 || c[1] as usize >= self.gear.len() {
+                    c[1] = -1;
+                    continue;
+                }
+                c[1] = used.iter().position(|&u| u == c[1]).unwrap_or_else(|| {
+                    used.push(c[1]);
+                    used.len() - 1
+                }) as i64;
+            }
+        }
+        self.gear = used.into_iter().map(|u| std::mem::take(&mut self.gear[u as usize])).collect();
+    }
+}
+
+/// The values of a change list on the frames that are alive, as a track stores them.
+fn while_alive(list: &[i64], alive: &[bool], default: i64) -> Vec<i64> {
+    let (mut v, mut changes) = (default, list.chunks_exact(2).peekable());
+    track_list(alive.iter().enumerate().map(|(f, &a)| {
+        while let Some(c) = changes.next_if(|c| c[0] <= f as i64) {
+            v = c[1];
+        }
+        a.then_some(v)
+    }), Some(default))
+}
+
+/// A change list from one value per frame, `None` while dead; `before` is what readers assume
+/// ahead of the first entry, so it isn't written there.
+fn track_list(values: impl Iterator<Item = Option<i64>>, before: Option<i64>) -> Vec<i64> {
+    let (mut out, mut last) = (vec![], before);
+    for (f, v) in values.enumerate() {
+        if v.is_some() && v != last {
+            out.extend([f as i64, v.unwrap()]);
+            last = v;
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -392,6 +467,11 @@ pub struct Sample {
     pub weapon: i64,
     /// Index into `Clip::places`, -1 for none.
     pub place: i64,
+    /// Index into `Clip::gear`, -1 when not known.
+    pub gear: i64,
+    pub helmet: bool,
+    /// Defuse kit.
+    pub kit: bool,
 }
 
 /// Running Δ-coder: `push(v)` appends `v - previous`.
@@ -456,20 +536,14 @@ pub fn encode_track(frames: &[Option<Sample>], quant: Quant, tol: Tolerance) -> 
         yaw.prev += d;
     }
 
-    let mut last = [None::<i64>; 4];
-    for (i, s) in frames.iter().enumerate() {
-        let Some(s) = s else { continue };
-        for (slot, (list, v)) in [(&mut tr.hp, s.hp), (&mut tr.armor, s.armor), (&mut tr.weapon, s.weapon), (&mut tr.place, s.place)]
-            .into_iter()
-            .enumerate()
-        {
-            if last[slot] != Some(v) {
-                list.push(i as i64);
-                list.push(v);
-                last[slot] = Some(v);
-            }
-        }
-    }
+    let list = |get: &dyn Fn(&Sample) -> i64, before| track_list(frames.iter().map(|s| s.as_ref().map(get)), before);
+    tr.hp = list(&|s| s.hp, None);
+    tr.armor = list(&|s| s.armor, None);
+    tr.weapon = list(&|s| s.weapon, None);
+    tr.place = list(&|s| s.place, None);
+    tr.gear = list(&|s| s.gear, Some(-1));
+    tr.helmet = list(&|s| s.helmet as i64, Some(0));
+    tr.kit = list(&|s| s.kit as i64, Some(0));
     tr
 }
 
@@ -535,7 +609,7 @@ pub fn decode_track(tr: &Track, frames: u32, quant: Quant) -> Vec<Option<Sample>
             y: (y * quant.xy as i64) as f32,
             z: (z * quant.z as i64) as f32,
             yaw: wrap_deg((yaw * quant.yaw as i64) as f32),
-            hp: 0, armor: 0, weapon: -1, place: -1,
+            hp: 0, armor: 0, weapon: -1, place: -1, gear: -1, helmet: false, kit: false,
         }));
     }
 
@@ -575,6 +649,9 @@ pub fn decode_track(tr: &Track, frames: u32, quant: Quant) -> Vec<Option<Sample>
     apply(&tr.armor, &mut |s, v| s.armor = v, &mut out);
     apply(&tr.weapon, &mut |s, v| s.weapon = v, &mut out);
     apply(&tr.place, &mut |s, v| s.place = v, &mut out);
+    apply(&tr.gear, &mut |s, v| s.gear = v, &mut out);
+    apply(&tr.helmet, &mut |s, v| s.helmet = v == 1, &mut out);
+    apply(&tr.kit, &mut |s, v| s.kit = v == 1, &mut out);
     out
 }
 
@@ -583,7 +660,7 @@ mod tests {
     use super::*;
 
     fn sample(x: f32, y: f32, yaw: f32, hp: i64) -> Option<Sample> {
-        Some(Sample { x, y, z: 0.0, yaw, hp, armor: 100, weapon: 0, place: 1 })
+        Some(Sample { x, y, z: 0.0, yaw, hp, armor: 100, weapon: 0, place: 1, gear: -1, helmet: false, kit: false })
     }
 
     #[test]

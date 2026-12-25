@@ -1,7 +1,7 @@
 //! JS bindings: load a demo (in one piece or streamed in chunks), list its rounds and players,
 //! cut clips. Clips and info cross the boundary as JSON strings.
 
-use radarclip_core::{cut, Area, Clip, Cut, Mark, Quant, Tolerance};
+use radarclip_core::{cut, Area, Clip, Cut, Detail, Mark, Quant, Tolerance};
 use radarclip_parser::{ClipRequest, Match, Progress};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -165,10 +165,14 @@ struct CutRequest {
 
 /// Cut a moment out of a stored clip (e.g. a round of a `radarclip-match/1`) without the demo.
 /// `request` is JSON: `{from?, to?, focus?: [player index], frame?: [{x, y, r}],
-/// marks?: [[s, label]], title?, anonymize?}`. Returns the radarclip/1 JSON.
+/// marks?: [[s, label]], title?, anonymize?}`. `detail` is the round's `MatchRound.detail` as JSON:
+/// with it the clip carries its players' loadouts, helmets and kits. Returns the radarclip/1 JSON.
 #[wasm_bindgen(js_name = cutClip)]
-pub fn cut_clip(clip: &str, request: &str) -> Result<String, JsError> {
-    let clip: Clip = serde_json::from_str(clip).map_err(err)?;
+pub fn cut_clip(clip: &str, request: &str, detail: Option<String>) -> Result<String, JsError> {
+    let mut clip: Clip = serde_json::from_str(clip).map_err(err)?;
+    if let Some(d) = detail {
+        clip = clip.with_detail(&serde_json::from_str::<Detail>(&d).map_err(err)?).map_err(err)?;
+    }
     let r: CutRequest = serde_json::from_str(request).map_err(err)?;
     let tick = |s: f32| (s * clip.tickrate as f32).round() as i64;
     let c = Cut {

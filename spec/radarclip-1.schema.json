@@ -43,6 +43,7 @@
     },
     "places": {"type": "array", "items": {"type": "string"}},
     "weapons": {"type": "array", "items": {"type": "string"}},
+    "gear": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": "Loadouts by index; optional"},
     "players": {
       "type": "array",
       "items": {
@@ -109,7 +110,10 @@
         "hp": {"$ref": "#/$defs/ints"},
         "armor": {"$ref": "#/$defs/ints"},
         "weapon": {"$ref": "#/$defs/ints"},
-        "place": {"$ref": "#/$defs/ints"}
+        "place": {"$ref": "#/$defs/ints"},
+        "gear": {"$ref": "#/$defs/ints", "description": "Change list: index into the clip's gear; optional"},
+        "helmet": {"$ref": "#/$defs/ints", "description": "Change list: 0 or 1; optional"},
+        "kit": {"$ref": "#/$defs/ints", "description": "Change list: defuse kit, 0 or 1; optional"}
       }
     },
     "pos": {

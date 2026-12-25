@@ -756,13 +756,17 @@ impl Match {
         Ok(Match { map, tickrate: TICKRATE, rounds, players, samples, weapons, places, events, grenades, gear, seen })
     }
 
+    /// Cut a clip, with what its players carry.
     pub fn clip(&self, req: &ClipRequest) -> Result<Clip, String> {
-        self.clip_keyed(req).map(|k| k.clip)
+        let k = self.clip_keyed(req)?;
+        let detail = self.detail(&self.rounds[req.round as usize - 1], &k);
+        k.clip.with_detail(&detail)
     }
 
     /// The whole match as `radarclip-match/1`: every round as a full-round clip (default
     /// quantization and tolerance) with its detail, and each player's key, so moments can be cut
-    /// and rounds analysed later without the demo.
+    /// and rounds analysed later without the demo. What players carry is in the detail only, not in
+    /// the clip too; `Clip::with_detail` puts it back before a cut.
     pub fn export(&self) -> Result<MatchFile, String> {
         let rounds = self
             .rounds
@@ -950,6 +954,8 @@ impl Match {
                         x: r.x, y: r.y, z: r.z, yaw: r.yaw, hp: r.hp as i64, armor: r.armor as i64,
                         weapon: if w.is_empty() { -1 } else { intern(&mut weapons, &mut weapon_ix, w) as i64 },
                         place: if pl.is_empty() { -1 } else { intern(&mut places, &mut place_ix, pl) as i64 },
+                        // Added from the round's detail, see `clip`.
+                        gear: -1, helmet: false, kit: false,
                     })
                 })
                 .collect();
@@ -1117,6 +1123,7 @@ impl Match {
             marks: req.marks.iter().map(|(t, label)| Mark { t: (t * tr).round() as i64, label: label.clone() }).collect(),
             places,
             weapons,
+            gear: vec![],
             players,
             events,
             nades,

@@ -102,6 +102,33 @@ it("lists the selected player's grenades from the match detail, in a fixed order
   throw new Error('no player with two flashbangs in the fixture')
 })
 
+it('shows grenades, kit and helmet from the clip itself, the same as from the match detail', async () => {
+  const match = await readMatch(fixture('nuke-r1-2.radarclip-match.json'))
+  const round = match.rounds[1]
+  const clip = await readClip(fixture('nuke-r2-full.radarclip.json')) // the same round, cut from the demo
+  const plain: Clip = JSON.parse(JSON.stringify(clip))
+  delete plain.gear
+  for (const { track } of plain.players) { delete track.gear; delete track.helmet; delete track.kit }
+  const hud = async (c: Clip, detail?: typeof round.detail) => {
+    const { p, texts } = await player(c)
+    await p.load(c, detail)
+    const out: string[][] = []
+    for (const s of [2, 15, 30]) for (let ix = 0; ix < c.players.length; ix++) {
+      p.seek(s)
+      p.select(null)
+      p.select(ix)
+      texts.length = 0
+      p.seek(s)
+      out.push(texts.filter((x) => ['Smoke', 'Flash', 'HE', 'Molly', 'Inc', 'Decoy', 'Kit'].includes(x)))
+    }
+    return out
+  }
+  const own = await hud(clip)
+  expect(own).toEqual(await hud(round.clip, round.detail))
+  expect(own.flat()).toEqual(expect.arrayContaining(['Smoke', 'Flash', 'Kit']))
+  expect((await hud(plain)).flat()).toEqual([])
+})
+
 it('clears the selection on a new clip', async () => {
   const clip = await ancient()
   const { p } = await player(clip)

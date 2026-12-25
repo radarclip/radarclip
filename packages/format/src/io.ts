@@ -84,6 +84,15 @@ export function check(value: unknown): Clip {
     const t = p.track
     if (!t || [t.k, t.x, t.y, t.z, t.yaw].some((a) => !Array.isArray(a) || a.length !== t.k.length)) fail(`player ${i}: track arrays differ in length`)
   }
+  if (c.gear !== undefined && (!Array.isArray(c.gear) || c.gear.some((g) => !Array.isArray(g) || g.some((i) => typeof i !== 'string')))) fail('gear must list loadouts of item names')
+  // `[frame, value, …]`, frames in order inside the clip, values from `min` up to below `max`.
+  const isChangeList = (l: unknown, min: number, max: number) =>
+    l === undefined || (Array.isArray(l) && l.length % 2 === 0
+      && l.every((v, i) => Number.isInteger(v) && (i % 2 ? v >= min && v < max : v < c.frames && (i ? v > l[i - 2] : v >= 0))))
+  for (const [i, { track: t }] of c.players.entries()) {
+    if (!isChangeList(t.gear, -1, c.gear?.length ?? 0)) fail(`player ${i}: broken gear list`)
+    if (!isChangeList(t.helmet, 0, 2) || !isChangeList(t.kit, 0, 2)) fail(`player ${i}: broken helmet or kit list`)
+  }
   const n = c.players.length
   const isPlayer = (v: unknown) => v === undefined || (Number.isInteger(v) && (v as number) >= 0 && (v as number) < n)
   for (const e of c.events) {

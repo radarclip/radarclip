@@ -26,7 +26,8 @@ const RECUT: Tolerance = Tolerance { xy: 1.0, yaw: 1.0 };
 /// Cut `c.from..=c.to` out of `clip`, with the same rules the parser uses for a window: kills,
 /// a plant, smokes or fires still burning, plant and defuse attempts still running, and the last
 /// bomb pickup or drop (so a clip knows where the bomb is) from earlier in the round stay;
-/// everything else (hurts, blinds, pops, shots, grenade flights) only inside the window.
+/// what players carry goes along with their tracks when `clip` has it (for a round of a match file,
+/// add it first: `Clip::with_detail`); everything else (hurts, blinds, pops, shots, grenade flights) only inside the window.
 pub fn cut(clip: &Clip, c: &Cut) -> Result<Clip, String> {
     let step = clip.step as i64;
     let last = clip.start + (clip.frames as i64 - 1) * step;
@@ -105,7 +106,7 @@ pub fn cut(clip: &Clip, c: &Cut) -> Result<Clip, String> {
         })
         .collect();
 
-    Ok(Clip {
+    let mut out = Clip {
         title: c.title.clone().unwrap_or_else(|| clip.title.clone()),
         start: clip.start + first * step,
         frames: (end - first + 1) as u32,
@@ -119,5 +120,7 @@ pub fn cut(clip: &Clip, c: &Cut) -> Result<Clip, String> {
         knife: clip.knife.within(t0, t1),
         zeus: clip.zeus.within(t0, t1),
         ..clip.clone()
-    })
+    };
+    out.compact_gear();
+    Ok(out)
 }

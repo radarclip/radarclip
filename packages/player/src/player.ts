@@ -458,8 +458,8 @@ export class RadarclipPlayer {
   // --- loading -------------------------------------------------------------------------------
 
   /**
-   * Load a clip. `detail` is the match's detail for the same round (`MatchRound.detail`, on the
-   * round's frames): with it the selected player's HUD also shows grenades, kit and helmet.
+   * Load a clip. The selected player's HUD shows grenades, kit and helmet when the clip carries
+   * them. A match's round doesn't: pass its `detail` (`MatchRound.detail`, on the round's frames).
    */
   async load(clip: Clip, detail?: Detail): Promise<void> {
     this.pause()
@@ -2042,10 +2042,10 @@ export class RadarclipPlayer {
     const frame = Math.max(0, Math.round((t - r.start) / r.step))
     const d = this.detail?.players.length === r.players.length ? this.detail.players[sel] : undefined
     const gearIx = detailAt(d?.gear, frame)
-    const gear = gearIx != null ? this.detail?.gear[gearIx] ?? [] : []
+    const gear = d ? (gearIx != null ? this.detail?.gear[gearIx] ?? [] : []) : st?.gear ?? []
     const nades = gear.filter((i) => NADE_ORDER.includes(i)).sort((a, b) => NADE_ORDER.indexOf(a) - NADE_ORDER.indexOf(b))
-    const kit = detailAt(d?.kit, frame) === 1
-    const helmet = detailAt(d?.helmet, frame) === 1
+    const kit = d ? detailAt(d.kit, frame) === 1 : !!st?.kit
+    const helmet = d ? detailAt(d.helmet, frame) === 1 : !!st?.helmet
 
     const fade = 280 * k
     g.save()
