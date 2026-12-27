@@ -84,6 +84,15 @@ a list to pick from, and Esc on the element clears it. `p.select(index | null)`,
 kit and helmet when the clip carries them; a round of a match file doesn't, so pass its detail:
 `p.load(round.clip, round.detail)`.
 
+For reviews, `camera: 'follow'` (or `p.camera = 'follow'`) swaps the still frame around the focus players
+for a calm camera that moves with the round and keeps everything in the frame: every player alive,
+every grenade with its whole area, and the bomb. On maps with two floors it also shows, as outlines,
+what is on the other one. `p.scenes = [[12, 20], [95, 104]]` (seconds like `seek`, set after `load`)
+plays only those parts, in order; between two of them the skipped time runs fast while the camera
+travels, with "75 seconds later" over it. `p.pieces` lists the scenes and the moves between them, and the
+controls draw one bar per scene from it. The viewer's own zoom holds until the scene ends. With
+`prefers-reduced-motion` each scene is a still frame that holds all of it, with a fade between.
+
 Kill-feed icons are the game's own, loaded from jsDelivr. To serve them yourself, copy
 counter-strike-icons' `cs2/panorama/images/` (`icons/equipment/`, `hud/deathnotice/`) and set
 `RadarclipPlayer.iconResolver = gameIcons('https://your.host/cs2-icons/')`; `false` draws

@@ -1,4 +1,5 @@
 import type { PlayerState, RadarclipPlayerElement, StateKey } from '@radarclip/player'
+import { Track } from './track.js'
 
 const SPEEDS = [0.25, 0.5, 1, 2]
 const ICON = {
@@ -13,6 +14,10 @@ const ICON = {
   upper: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"><path d="M10 3l7 3.5-7 3.5-7-3.5z" fill="currentColor"/><path d="M3 13.5l7 3.5 7-3.5"/></svg>',
   lower: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"><path d="M10 3l7 3.5-7 3.5-7-3.5z"/><path d="M10 10l7 3.5-7 3.5-7-3.5z" fill="currentColor"/></svg>',
 }
+/** Width of the mark for a skipped stretch between two scenes (CSS px). */
+const GAP = 22
+const THUMB = 24
+const SKIP = `<svg class="skip" viewBox="0 0 22 16" width="${GAP}" height="16" aria-hidden="true"><path d="M8 3 5 13M12 3 9 13M16 3l-3 10"/></svg>`
 const CSS = `
   :host { display: block; color: var(--radarclip-fg, #e8ebef); font: 13px/1.4 Geist, system-ui, -apple-system, "Segoe UI", sans-serif; }
   .bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--radarclip-panel, #14171c);
@@ -32,7 +37,7 @@ const CSS = `
   /* The knob is drawn here, not by the browser, so its width is known: its centre runs from
      thumb/2 to 100% − thumb/2, and the rail's fill and the marks use the same formula. The rail
      sits under the marks and the input on top of both, so only its knob shows. */
-  .track { --thumb: 24px; position: relative; flex: 1; min-width: 60px; height: 30px; display: flex; align-items: center; }
+  .track { --thumb: ${THUMB}px; position: relative; flex: 1; min-width: 60px; height: 30px; display: flex; align-items: center; }
   .rail { --at: calc(var(--thumb) / 2 + var(--f, 0) * (100% - var(--thumb))); position: absolute; left: 0; right: 0;
     top: calc(50% - 3px); height: 6px; border-radius: 3px; pointer-events: none; background: linear-gradient(to right,
     var(--radarclip-me, #9d8cff) var(--at), color-mix(in srgb, var(--radarclip-fg, #e8ebef) 18%, transparent) var(--at)); }
@@ -47,6 +52,15 @@ const CSS = `
     border: 2px solid var(--radarclip-me, #9d8cff); background: var(--radarclip-panel, #14171c); pointer-events: none;
     transform: translateX(-4.5px); left: calc(var(--thumb) / 2 + var(--f) * (100% - var(--thumb))); }
   .mark.seen { background: #fff; }
+  /* Several scenes: the same rail once per scene, cut to that scene's bar, so its fill needs no
+     sums of its own. A slanted mark fills the space of the move between two bars. */
+  .rail.scene { clip-path: inset(0 calc(100% - (var(--thumb) / 2 + var(--b) * (100% - var(--thumb)))) 0
+    calc(var(--thumb) / 2 + var(--a) * (100% - var(--thumb))) round 3px); }
+  .rail.scene.first { clip-path: inset(0 calc(100% - (var(--thumb) / 2 + var(--b) * (100% - var(--thumb)))) 0 0 round 3px); }
+  .rail.scene.last { clip-path: inset(0 0 0 calc(var(--thumb) / 2 + var(--a) * (100% - var(--thumb))) round 3px); }
+  .skip { position: absolute; top: calc(50% - 8px); left: calc(var(--thumb) / 2 + var(--f) * (100% - var(--thumb)));
+    transform: translateX(-50%); pointer-events: none; fill: none; stroke: var(--radarclip-border, #5b6470); stroke-width: 1.5; }
+  .skip.seen { stroke: var(--radarclip-me, #9d8cff); }
   @media (max-width: 480px) { .bar { gap: 5px; padding: 6px; } }
 `
 const stack = (labels: string[], current: string) =>
@@ -60,7 +74,8 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
  *     <radarclip-controls for="p"></radarclip-controls>
  *
  * Or connect in code: `controls.target = playerElement`. Keyboard (on the player or the
- * controls): space/k play-pause, ←/→ ±1 s (shift ±5 s).
+ * controls): space/k play-pause, ←/→ ±1 s (shift ±5 s). A player with several `scenes` gets one bar
+ * per scene; the keys then count seconds of watching, so they pass the skipped stretches quickly.
  */
 export class RadarclipControlsElement extends HTMLElement {
   static observedAttributes = ['for']
@@ -68,6 +83,9 @@ export class RadarclipControlsElement extends HTMLElement {
   private el!: Record<'play' | 'range' | 'track' | 'speed' | 'floor' | 'zoom', HTMLElement>
   private _target?: RadarclipPlayerElement
   private cleanup: (() => void)[] = []
+  /** The timeline of several scenes; null while there is only one, which shows as a plain slider. */
+  private track: Track | null = null
+  private resize?: ResizeObserver
 
   constructor() {
     super()
@@ -92,12 +110,15 @@ export class RadarclipControlsElement extends HTMLElement {
       const resume = () => {
         removeEventListener('pointerup', resume)
         removeEventListener('pointercancel', resume)
-        if (pl.time < pl.end) pl.play()
+        if (pl.time < (pl.pieces.at(-1)?.to ?? pl.end)) pl.play()
       }
       addEventListener('pointerup', resume)
       addEventListener('pointercancel', resume)
     }
-    this.el.range.oninput = (e) => p()?.seek(+(e.target as HTMLInputElement).value)
+    this.el.range.oninput = (e) => {
+      const value = +(e.target as HTMLInputElement).value
+      p()?.seek(this.track ? this.track.time(value) : value)
+    }
     this.el.speed.onclick = () => {
       const pl = p()
       if (pl) pl.speed = SPEEDS[(SPEEDS.indexOf(pl.speed) + 1) % SPEEDS.length]
@@ -111,6 +132,16 @@ export class RadarclipControlsElement extends HTMLElement {
       if (pl) pl.zoom = pl.zoom === 'fit' ? 'map' : 'fit'
     }
     this.addEventListener('keydown', (e) => this.key(e))
+    // The marks between scenes keep their width in px, so the bars' shares follow the timeline's width.
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resize = new ResizeObserver(() => {
+        const pl = p()
+        if (!this.track || !pl?.replay) return
+        this.timeline(pl.state)
+        this.sync(pl.state)
+      })
+      this.resize.observe(this.el.track)
+    }
   }
 
   connectedCallback() {
@@ -142,6 +173,7 @@ export class RadarclipControlsElement extends HTMLElement {
     on('radarclip:change', (e) => {
       const { state, changed } = (e as CustomEvent<{ state: PlayerState; changed: StateKey[] }>).detail
       if (changed.includes('clip')) this.loaded(state)
+      else if (changed.includes('pieces')) this.timeline(state)
       this.sync(state)
     })
     on('keydown', (e) => this.key(e as KeyboardEvent))
@@ -166,37 +198,58 @@ export class RadarclipControlsElement extends HTMLElement {
     if (!p?.replay || e.defaultPrevented) return
     if (e.key === ' ' || e.key === 'k') p.toggle()
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      p.seek(p.time + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 5 : 1))
+      const by = (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 5 : 1)
+      p.seek(this.track ? this.track.step(p.time, by) : p.time + by)
     } else return
     e.preventDefault()
   }
 
-  /** A new clip: timeline bounds, marks, floor button. */
+  /** A new clip: timeline and floor button. */
   private loaded(p: PlayerState) {
+    if (!p.clip) return
+    this.timeline(p)
+    this.el.floor.hidden = !p.floors
+  }
+
+  /** Timeline bounds, a bar per scene and the marks. */
+  private timeline(p: PlayerState) {
     const c = p.clip
     if (!c) return
+    const { pieces } = p
     const range = this.el.range as HTMLInputElement
-    range.min = String(p.start)
-    range.max = String(p.end)
-    const span = p.end - p.start || 1
-    for (const m of this.el.track.querySelectorAll('.mark')) m.remove()
+    const start = pieces[0]?.from ?? p.start, end = pieces.at(-1)?.to ?? p.end
+    const way = (this.el.track.clientWidth || 400) - THUMB
+    const track = (this.track = pieces.length > 1 ? new Track(pieces, GAP / Math.max(1, way)) : null)
+    range.min = String(track ? 0 : start)
+    range.max = String(track ? 1 : end)
+    range.step = track ? '0.0001' : '0.01'
+    const span = end - start || 1
+    for (const el of this.el.track.querySelectorAll('.mark, .scene, .skip')) el.remove()
+    ;(this.el.track.querySelector('.rail') as HTMLElement).hidden = !!track
+    if (track) this.el.range.insertAdjacentHTML('beforebegin', track.edges
+      .map(([a, b], i) => pieces[i].kind === 'move'
+        ? SKIP.replace('<svg ', `<svg style="--f:${(a + b) / 2}" data-s="${pieces[i].to}" `)
+        : `<div class="rail scene${i ? '' : ' first'}${i === pieces.length - 1 ? ' last' : ''}" style="--a:${a};--b:${b}"></div>`)
+      .join(''))
     this.el.track.insertAdjacentHTML('beforeend', c.marks
       .map((m) => ({ s: m.t / c.tickrate, label: m.label }))
-      .filter(({ s }) => s >= p.start && s <= p.end)
-      .map(({ s, label }) => `<span class="mark" style="--f:${(s - p.start) / span}" data-s="${s}" title="${esc(label)}"></span>`)
+      // A mark in a skipped stretch has no place on the bars.
+      .filter(({ s }) => s >= start && s <= end && (!track || pieces[track.spot(s).index].kind === 'scene'))
+      .map(({ s, label }) => `<span class="mark" style="--f:${track ? track.place(s) : (s - start) / span}" data-s="${s}" title="${esc(label)}"></span>`)
       .join(''))
-    this.el.floor.hidden = !p.floors
   }
 
   /** Runs every frame while playing: only touch the DOM where something changed. Replacing a
    *  button's content under the cursor between mousedown and mouseup swallows the click. */
   private sync(p: PlayerState) {
     if (!p.clip) return
-    ;(this.el.range as HTMLInputElement).value = String(p.time)
-    this.el.track.style.setProperty('--f', String((p.time - p.start) / (p.end - p.start || 1)))
-    for (const m of this.el.track.querySelectorAll<HTMLElement>('.mark')) m.classList.toggle('seen', +m.dataset.s! <= p.time)
+    const start = p.pieces[0]?.from ?? p.start, end = p.pieces.at(-1)?.to ?? p.end
+    const at = this.track?.place(p.time)
+    ;(this.el.range as HTMLInputElement).value = String(at ?? p.time)
+    this.el.track.style.setProperty('--f', String(at ?? (p.time - start) / (end - start || 1)))
+    for (const m of this.el.track.querySelectorAll<HTMLElement>('.mark, .skip')) m.classList.toggle('seen', +m.dataset.s! <= p.time)
     // The time itself is the round clock on the map; the slider still tells screen readers.
-    this.el.range.setAttribute('aria-valuetext', `${p.time.toFixed(1)} s`)
+    this.el.range.setAttribute('aria-valuetext', this.track ? this.track.text(p.time) : `${p.time.toFixed(1)} s`)
     if (this.el.play.dataset.state !== String(p.playing)) {
       this.el.play.dataset.state = String(p.playing)
       this.el.play.innerHTML = p.playing ? ICON.pause : ICON.play

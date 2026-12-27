@@ -1,4 +1,8 @@
 import { decode, stateAt, type Clip, type Detail, type Event, type Radar, type Replay } from '@radarclip/format'
+import { FollowCamera, landing, POP, RADIUS, type View } from './camera.js'
+import { floorTrack, nextFloor, type Floor } from './floors.js'
+import { drawFade, drawTravel, type MoveStyle } from './move.js'
+import { tidyScenes, Timeline, type Piece, type Place } from './timeline.js'
 
 export interface Theme {
   ct: string
@@ -47,7 +51,17 @@ export interface PlayerOptions {
    * An icon that fails to load falls back to the name or the drawn symbol.
    */
   icon?: ((name: string) => string | undefined) | false
+  /** What the 'fit' zoom shows (default 'fit'); can be switched later with `camera`. */
+  camera?: Camera
 }
+
+/**
+ * 'fit': a still frame around the focus players and who they fought. 'follow': a calm camera that
+ * moves with the round and always shows everything: every player alive, every grenade with its whole
+ * area, and the bomb, on either floor (what is on the other floor shows as an outline). With
+ * `prefers-reduced-motion` it holds still, one frame per scene.
+ */
+export type Camera = 'fit' | 'follow'
 
 /** The HUD's parts; one left out stays on. */
 export interface HudParts {
@@ -178,31 +192,31 @@ export interface PlayerState {
   floors: boolean
   /** The selected player, as an index into `clip.players`, or null. */
   selected: number | null
+  /** What the viewer watches, in order (see `RadarclipPlayer.pieces`). */
+  pieces: readonly Piece[]
 }
-export type StateKey = 'clip' | 'time' | 'playing' | 'speed' | 'zoom' | 'floor' | 'selected'
+export type StateKey = 'clip' | 'time' | 'playing' | 'speed' | 'zoom' | 'floor' | 'selected' | 'pieces'
 export type ChangeListener = (state: PlayerState, changed: ReadonlySet<StateKey>) => void
 
-const ALL_KEYS: StateKey[] = ['clip', 'time', 'playing', 'speed', 'zoom', 'floor', 'selected']
+const ALL_KEYS: StateKey[] = ['clip', 'time', 'playing', 'speed', 'zoom', 'floor', 'selected', 'pieces']
 const KEYS_OF: Record<PlayerEventName, StateKey[]> = {
   load: ALL_KEYS, time: ['time'], play: ['playing'], pause: ['playing'], ended: ['playing', 'time'], view: [], select: ['selected'],
 }
-/** 'fit': around the focus players; 'map': the whole radar; 'free': zoomed or panned by the user. */
+/** 'fit': what the `camera` shows; 'map': the whole radar; 'free': zoomed or panned by the user. */
 export type Zoom = 'fit' | 'map' | 'free'
-export type Floor = 'upper' | 'lower'
+export type { Floor }
 
 const ROUND_TIME = 115
-/** Game units past the floor split before the floor follows the focus player across it, so a
- * player on the stairs doesn't make it flicker. */
-const FLOOR_SLACK = 48
+/** The most a frame advances a move (ms of real time). */
+const MOVE_FRAME = 50
 const BOMB_TIME = 40
 const DEFUSE = 10 // seconds to defuse without a kit
 const DEFUSE_KIT = 5
 const PLANT = 3.125
 const ATTEMPT_STOPPED = 1.5 // seconds a plant or defuse given up stays visible
 const BOMB = { planted: '#ff2b2b', defuse: '#4cd28a', explode: '#ff9a1f' }
-const SMOKE_R = 144 // world units
-const FIRE_R = 120
-const HE_R = 200 // world units: where an HE still does ~20 HP (it reaches ~350, but only chips past ~240)
+/** How strong the outline of something on the other floor is. */
+const OTHER_FLOOR = 0.45
 const TRACER = 520 // world units drawn for a shot that hit nobody (~13 m)
 const TRACER_LIFE = 0.3 // seconds a shot stays visible
 const KNIFE_REACH = 64 // world units from the swinger's centre to the slash streak (hits measured up to ~94)
@@ -434,6 +448,16 @@ export class RadarclipPlayer {
   private floorPicked = false
   private _playing = false
   private _speed = 1
+  private _camera: Camera
+  private _scenes: [number, number][] | null = null
+  /** The clip's scenes and moves; made on load and whenever `scenes` changes. */
+  private line: Timeline | null = null
+  /** The planned camera and floors, made when a frame first needs them. */
+  private follow: FollowCamera | null = null
+  private floors: ((tick: number) => Floor) | null = null
+  /** With the follow camera: the viewer's own view and the scene it holds for. */
+  private own: { scene: number; view: View } | null = null
+  private calm = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
 
   constructor(canvas: HTMLCanvasElement, opts: PlayerOptions = {}) {
     this.canvas = canvas
@@ -441,6 +465,8 @@ export class RadarclipPlayer {
     this.opts = opts
     this.theme = { ...DEFAULT_THEME, ...opts.theme }
     this._selectable = opts.select === true
+    this._camera = opts.camera ?? 'fit'
+    this.calm?.addEventListener?.('change', this.replan)
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.replay && this.render())
       this.resizeObserver.observe(canvas)
@@ -465,6 +491,10 @@ export class RadarclipPlayer {
     this.pause()
     const r = (this.replay = decode(clip))
     this.detail = detail
+    this._scenes = null
+    this.line = null
+    this.follow = this.floors = null
+    this.own = null
     this._selected = null
     this.stack = null
     this.radar = (await this.resolveRadar(clip)) ?? this.syntheticRadar(r)
@@ -509,6 +539,8 @@ export class RadarclipPlayer {
     this.labelFade.clear()
     this.fitBox = this.clampView(this.computeFit())
     // Keep a hand-picked view when switching rounds on the same map.
+    // The follow camera frames every clip itself.
+    if (this._camera === 'follow' && this._zoom === 'free') this._zoom = 'fit'
     if (!(this._zoom === 'free' && this.lastMap === clip.map)) this.applyZoom()
     this.lastMap = clip.map
     const first = clip.marks.find((m) => m.t >= r.start && m.t <= r.end)
@@ -637,14 +669,14 @@ export class RadarclipPlayer {
   seek(seconds: number) {
     const r = this.replay
     if (!r) return
-    this.tick = Math.max(r.start, Math.min(r.end, seconds * r.tickrate))
+    this.tick = this.timeline!.clamp(seconds * r.tickrate)
     this.render()
     this.emit('time')
   }
 
   play() {
     if (this._playing || !this.replay) return
-    if (this.tick >= this.replay.end) this.tick = this.replay.start
+    if (this.tick >= this.timeline!.end) this.tick = this.timeline!.start
     this._playing = true
     this.emit('play')
     let last = performance.now()
@@ -652,10 +684,13 @@ export class RadarclipPlayer {
       if (!this._playing) return
       // A frame's timestamp can be a little older than the moment play() ran: never step back,
       // or the first frame lands before the clip's start and draws an empty map.
-      this.tick = Math.max(this.replay.start, this.tick + (Math.max(0, now - last) / 1000) * this._speed * this.replay.tickrate)
+      const line = this.timeline!
+      // A slow frame makes a move last longer: catching up would make the camera jump.
+      const longest = line.at(this.tick).kind === 'move' ? MOVE_FRAME : Infinity
+      this.tick = Math.max(line.start, line.advance(this.tick, (Math.min(longest, Math.max(0, now - last)) / 1000) * this._speed))
       last = now
-      if (this.tick >= this.replay.end) {
-        this.tick = this.replay.end
+      if (this.tick >= line.end) {
+        this.tick = line.end
         this.render()
         this.emit('time')
         this.pause()
@@ -689,12 +724,70 @@ export class RadarclipPlayer {
     this.emit('view', ['speed'])
   }
 
+  /** What the 'fit' zoom shows: a still frame, or the camera that follows (see `Camera`). */
+  get camera() {
+    return this._camera
+  }
+  set camera(c: Camera) {
+    if (c === this._camera) return
+    this._camera = c
+    this.applyZoom()
+    this.holdOwn()
+    this.render()
+    this.emit('view')
+  }
+
+  /**
+   * The stretches of the clip to play, in seconds after freeze end like `seek`; null (default, and
+   * after every `load`) plays it through. Between two scenes the skipped time runs fast while the
+   * camera travels. Set them after `load`. They come back in order, cut to the clip, and scenes that
+   * overlap or are less than half a second apart are one. `seek` stays between the first scene's
+   * start and the last one's end, and `ended` fires there.
+   */
+  get scenes(): [number, number][] | null {
+    return this._scenes && this._scenes.map(([a, b]) => [a, b])
+  }
+  set scenes(scenes: readonly (readonly [number, number])[] | null) {
+    if (!this.replay) return
+    this._scenes = tidyScenes(scenes, this.start, this.end)
+    this.own = null
+    if (this._camera === 'follow' && this._zoom === 'free') this.zoom = 'fit'
+    this.replan()
+  }
+
+  /**
+   * What the viewer watches, in order: the scenes, and the moves between them. `from` and `to` are
+   * clip seconds, `watch` seconds of watching at normal speed. One piece without scenes; none
+   * before a clip is loaded.
+   */
+  get pieces(): readonly Piece[] {
+    return this.timeline?.pieces ?? []
+  }
+
+  private get timeline(): Timeline | null {
+    if (!this.replay) return null
+    return (this.line ??= new Timeline(this.replay, this._scenes, !!this.calm?.matches))
+  }
+
+  /** The scenes or the wish for less motion changed. */
+  private replan = () => {
+    if (!this.replay) return
+    this.line = this.follow = null
+    const tick = this.timeline!.snap(this.tick)
+    const moved = tick !== this.tick
+    this.tick = tick
+    this.render()
+    this.emit('view', ['pieces'])
+    if (moved) this.emit('time')
+  }
+
   get zoom() {
     return this._zoom
   }
   set zoom(z: Zoom) {
     this._zoom = z
     this.applyZoom()
+    this.holdOwn()
     this.render()
     this.emit('view', ['zoom'])
   }
@@ -720,9 +813,18 @@ export class RadarclipPlayer {
     this.setView([x - (dx * dpr) / s, y - (dy * dpr) / s, size])
   }
 
+  /** With the follow camera, the viewer's own view holds for the scene they are in. */
+  private holdOwn() {
+    const line = this.timeline
+    this.own = line && this._camera === 'follow' && this._zoom === 'free' ? { scene: line.at(this.tick).scene, view: this.view } : null
+  }
+
   private setView(v: [number, number, number]) {
+    // While the camera travels it has the view.
+    if (this._camera === 'follow' && this.timeline?.at(this.tick).kind === 'move') return
     this.view = this.clampView(v)
     this._zoom = 'free'
+    this.holdOwn()
     this.render()
     this.emit('view', ['zoom'])
   }
@@ -977,6 +1079,7 @@ export class RadarclipPlayer {
       floor: this._floor,
       floors: this.split != null,
       selected: this._selected,
+      pieces: this.pieces,
     }
   }
 
@@ -997,6 +1100,7 @@ export class RadarclipPlayer {
     this.pause()
     if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this.fadeRaf)
     this.resizeObserver?.disconnect()
+    this.calm?.removeEventListener?.('change', this.replan)
     this.listeners.clear()
   }
 
@@ -1075,7 +1179,6 @@ export class RadarclipPlayer {
 
   render() {
     if (!this.replay) return
-    this.followFloor()
     const cv = this.canvas
     const dpr = typeof devicePixelRatio === 'number' ? devicePixelRatio : 1
     const cssW = cv.clientWidth || cv.width
@@ -1085,17 +1188,73 @@ export class RadarclipPlayer {
       cv.width = W
       cv.height = H
     }
-    this.draw({ g: this.ctx, W, H, cssW, dpr, view: this.view, tick: this.tick, hud: hudParts(this.opts.hud), hudScale: 1, live: true })
+    const place = this.timeline!.at(this.tick)
+    if (this._camera === 'follow' && W && H) this.aim(place, W / H)
+    this.followFloor(place)
+    const hud = hudParts(this.opts.hud)
+    const frame: Frame = { g: this.ctx, W, H, cssW, dpr, view: this.view, tick: this.tick, hud, hudScale: 1, live: true }
+    if (place.kind === 'scene') return this.draw(frame)
+    // The mark labels of the skipped time would only flash by.
+    frame.hud = { ...hud, marks: false }
+    // Reduced motion: the scenes' own last and first frame, and dark between them.
+    const still = !!this.calm?.matches
+    if (still) frame.tick = place.u < 0.5 ? place.a : place.b
+    this.draw(frame)
+    const { me, fg, bg } = this.theme
+    const style: MoveStyle = { u: place.u, skips: (place.b - place.a) / this.replay.tickrate, dpr, font: DISPLAY, me, fg, bg }
+    if (still) drawFade(this.ctx, W, H, style)
+    else drawTravel(this.ctx, W, H, this.wayTaken(place.a), style)
+  }
+
+  /** The follow camera's view of this moment, unless the viewer looks at the whole map or has a view of their own. */
+  private aim(place: Place, aspect: number) {
+    if (this._zoom === 'map') return
+    const still = !!this.calm?.matches
+    this.follow ??= new FollowCamera(this.replay, this.radar, this.timeline!, still)
+    // The viewer's own view ends with its scene; the move after it starts from there.
+    if (this._zoom === 'free' && this.own?.scene !== place.scene) {
+      this._zoom = 'fit'
+      this.own = null
+      this.emit('view', ['zoom'])
+    }
+    const own = this._zoom === 'free' ? this.own!.view : null
+    if (place.kind === 'scene') this.view = own ?? this.follow.scene(place.scene, this.tick, aspect)
+    else if (!still) this.view = this.follow.move(place.scene, place.u, aspect, own)
+    else this.view = place.u >= 0.5 ? this.follow.scene(place.scene + 1, place.b, aspect) : own ?? this.follow.scene(place.scene, place.a, aspect)
+  }
+
+  /** The focus player's way since tick `from`, in canvas px of the frame just drawn. */
+  private wayTaken(from: number): [number, number][] {
+    const r = this.replay, focus = r.clip.focus[0]
+    if (focus == null) return []
+    const { s, ox, oy } = this.screen, out: [number, number][] = []
+    const add = (t: number) => {
+      const st = stateAt(r, focus, t)
+      if (!st || !Number.isFinite(st.x) || !Number.isFinite(st.y)) return
+      const [x, y] = this.px(st.x, st.y)
+      out.push([ox + (x - this.view[0]) * s, oy + (y - this.view[1]) * s])
+    }
+    for (let t = from; t < this.tick; t += r.tickrate / 4) add(t)
+    add(this.tick)
+    return out
   }
 
   /** On a map with two floors, show the one the focus player is on as they move between them, unless
    * the viewer picked one by hand. */
-  private followFloor() {
+  private followFloor(place: Place) {
     const r = this.replay, split = this.split
     if (!r || split == null || this.floorPicked || !r.clip.focus.length) return
-    const me = stateAt(r, r.clip.focus[0], this.tick)
-    if (!me) return
-    const floor: Floor = this._floor === 'upper' ? (me.z < split - FLOOR_SLACK ? 'lower' : 'upper') : (me.z >= split + FLOOR_SLACK ? 'upper' : 'lower')
+    let floor: Floor
+    if (this._camera === 'follow' || this._scenes) {
+      // In a move the skipped time runs so fast that every trip on the stairs would flash: the
+      // floor changes once, half way, from the scene before to the scene after.
+      this.floors ??= floorTrack(r, split)
+      floor = this.floors(place.kind === 'scene' ? this.tick : place.u < 0.5 ? place.a : place.b)
+    } else {
+      const me = stateAt(r, r.clip.focus[0], this.tick)
+      if (!me) return
+      floor = nextFloor(this._floor, me.z, split)
+    }
     if (floor === this._floor) return
     this._floor = floor
     this.emit('view', ['floor'])
@@ -1170,18 +1329,29 @@ export class RadarclipPlayer {
       g.lineTo(x2, y2)
     }
 
+    // The follow camera promises that everything is on screen: what is on the other floor shows as
+    // an outline, like the players there. 0: not drawn.
+    const reach = (z: number | undefined) => (this.onFloor(z) ? 1 : this._camera === 'follow' ? OTHER_FLOOR : 0)
+
     // Smokes and fires at their real size, outlined in the thrower's side colour, with a countdown
     // ring inside the edge for the time left. They grow in easing out (fast, then settling), the
     // ring growing and fading in with them.
     for (const e of r.events) {
-      if ((e.type !== 'smoke' && e.type !== 'molotov') || t < e.t || t > e.until || !this.onFloor(e.z)) continue
+      if ((e.type !== 'smoke' && e.type !== 'molotov') || t < e.t || t > e.until || !reach(e.z)) continue
       const smoke = e.type === 'smoke'
       const [x, y] = this.px(e.x, e.y)
       const k = Math.min(1, (t - e.t) / ((smoke ? 0.8 : 1) * sec))
       const grow = 1 - (1 - k) ** 3
       const fade = Math.min(1, (e.until - t) / (1.5 * sec))
-      const rad = ((smoke ? SMOKE_R : FIRE_R) / this.radar.scale) * grow
+      const rad = (RADIUS[e.type] / this.radar.scale) * grow
       circle(x, y, rad)
+      if (!this.onFloor(e.z)) {
+        g.globalAlpha = OTHER_FLOOR * fade
+        g.lineWidth = 1.2 * u
+        g.strokeStyle = this.color(e.by)
+        g.stroke()
+        continue
+      }
       g.globalAlpha = (smoke ? 0.74 : 0.42) * fade
       g.fillStyle = smoke ? UTIL.smoke : UTIL.fire
       g.fill()
@@ -1209,9 +1379,10 @@ export class RadarclipPlayer {
     // blinded, for as long as they are blind. HE: a ring expanding to its damage radius (it leaves no area).
     for (const e of r.events) {
       if (e.type !== 'flash' && e.type !== 'he') continue
-      if (t < e.t || !this.onFloor(e.z)) continue
+      const strong = reach(e.z)
+      if (t < e.t || !strong) continue
       const [x, y] = this.px(e.x, e.y)
-      const p = (t - e.t) / (0.6 * sec)
+      const p = (t - e.t) / (POP * sec)
       if (e.type === 'flash') {
         const thrower = e.by != null ? r.players[e.by]?.side : undefined
         for (const b of r.events) {
@@ -1221,7 +1392,7 @@ export class RadarclipPlayer {
           if (!v) continue
           const [vx2, vy2] = this.px(v.x, v.y)
           line(x, y, vx2, vy2)
-          g.globalAlpha = 0.7 * Math.min(1, (b.until - t) / (0.5 * sec))
+          g.globalAlpha = strong * 0.7 * Math.min(1, (b.until - t) / (0.5 * sec))
           g.lineWidth = 1.2 * u
           g.strokeStyle = this.color(e.by)
           g.stroke()
@@ -1229,7 +1400,7 @@ export class RadarclipPlayer {
         }
         if (p <= 1) {
           const rays = (7 + 14 * p) * u
-          g.globalAlpha = 1 - p
+          g.globalAlpha = strong * (1 - p)
           g.lineWidth = 1.6 * u
           g.strokeStyle = UTIL.flash
           g.beginPath()
@@ -1242,8 +1413,8 @@ export class RadarclipPlayer {
           g.globalAlpha = 1
         }
       } else if (p <= 1) {
-        circle(x, y, Math.max(6 * u, (HE_R / this.radar.scale) * (1 - Math.pow(1 - p, 3))))
-        g.globalAlpha = 1 - p
+        circle(x, y, Math.max(6 * u, (RADIUS.he / this.radar.scale) * (1 - Math.pow(1 - p, 3))))
+        g.globalAlpha = strong * (1 - p)
         g.lineWidth = 2 * u
         g.strokeStyle = UTIL.he
         g.stroke()
@@ -1255,10 +1426,7 @@ export class RadarclipPlayer {
     // see where it came from, and the grenade as a dot in the same colour with a dark edge.
     for (const n of r.nades) {
       const m = n.t.length
-      // A grenade stays an entity after it lands (smokes until they fade): the flight ends at
-      // the last sample where it still moved.
-      let land = m - 1
-      while (land > 0 && Math.abs(n.x[land] - n.x[land - 1]) + Math.abs(n.y[land] - n.y[land - 1]) + Math.abs(n.z[land] - n.z[land - 1]) < 3) land--
+      const land = landing(n)
       if (!m || t < n.t[0] || t > n.t[land]) continue
       const at = (q: number): [number, number, number] | null => {
         let i = 0
@@ -1266,14 +1434,14 @@ export class RadarclipPlayer {
         const k = i < m - 1 ? Math.min(1, Math.max(0, (q - n.t[i]) / Math.max(1, n.t[i + 1] - n.t[i]))) : 0
         const j = Math.min(i + 1, m - 1)
         const z = n.z[i] + (n.z[j] - n.z[i]) * k
-        if (!this.onFloor(z)) return null
+        if (!reach(z)) return null
         const [x, y] = this.px(n.x[i] + (n.x[j] - n.x[i]) * k, n.y[i] + (n.y[j] - n.y[i]) * k)
         return [x, y, z]
       }
       g.beginPath()
       let started = false
       for (let i = 0; i <= land && n.t[i] <= t; i++) {
-        if (!this.onFloor(n.z[i])) { started = false; continue }
+        if (!reach(n.z[i])) { started = false; continue }
         const [x, y] = this.px(n.x[i], n.y[i])
         started ? g.lineTo(x, y) : g.moveTo(x, y)
         started = true
@@ -1283,13 +1451,20 @@ export class RadarclipPlayer {
       g.setLineDash([2 * u, 2.5 * u])
       g.lineWidth = 1.3 * u
       g.strokeStyle = this.color(n.by)
-      g.globalAlpha = 0.9
+      const head = at(t)
+      const other = head != null && !this.onFloor(head[2])
+      g.globalAlpha = other ? OTHER_FLOOR : 0.9
       g.stroke()
       g.setLineDash([])
       g.globalAlpha = 1
-      const head = at(t)
       if (!head) continue
       circle(head[0], head[1], 3.5 * u)
+      if (other) {
+        g.globalAlpha = OTHER_FLOOR
+        g.stroke()
+        g.globalAlpha = 1
+        continue
+      }
       g.fillStyle = this.color(n.by)
       g.fill()
       g.lineWidth = u
@@ -1450,6 +1625,16 @@ export class RadarclipPlayer {
       else if (e.type === 'drop') [carrier, dropped] = [undefined, e]
     }
     if (bomb) [carrier, dropped] = [undefined, null]
+    // On the other floor the bomb is an outline too, wherever it is.
+    const bombOutline = (x: number, y: number, half: number, color = BOMB.planted) => {
+      g.globalAlpha = 2 * OTHER_FLOOR
+      g.lineWidth = 1.4 * u
+      g.strokeStyle = color
+      g.strokeRect(x - half, y - half, 2 * half, 2 * half)
+      g.globalAlpha = 1
+    }
+    const lying = bomb ?? dropped
+    if (lying && !this.onFloor(lying.z) && reach(lying.z)) bombOutline(...this.px(lying.x, lying.y), 4 * u, BOMB[bomb?.state ?? 'planted'])
     // A dropped bomb: a dimmed square that sends out a ring every 2 s, so a loose bomb is easy to find.
     if (dropped && this.onFloor(dropped.z)) {
       const [x, y] = this.px(dropped.x, dropped.y)
@@ -1688,6 +1873,10 @@ export class RadarclipPlayer {
     // The carrier's bomb: a small square at the top right of their dot, and while they plant, a
     // ring around them that fills in bomb red.
     const held = carrier !== undefined ? stateAt(r, carrier, t) : null
+    if (held && !this.onFloor(held.z) && reach(held.z)) {
+      const [x, y] = this.px(held.x, held.y)
+      bombOutline(x + R + 1.5 * u, y - R - 1.5 * u, 2.5 * u)
+    }
     if (held && this.onFloor(held.z)) {
       const [x, y] = this.px(held.x, held.y)
       for (const e of r.events) {
