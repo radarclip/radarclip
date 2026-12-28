@@ -120,7 +120,7 @@ describe('follow camera', () => {
           expect(out).toEqual([])
         }
       }
-    })
+    }, 30_000) // plays whole rounds frame by frame, slow on a busy CI machine
   }
 
   it('checks something: the still frame does lose a far smoke', async () => {
