@@ -1,4 +1,5 @@
 export { RadarclipPlayer, DEFAULT_THEME, gameIcon, gameIcons } from './player.js'
-export type { ChangeListener, Floor, HudParts, PlayerEventName, PlayerOptions, PlayerState, RadarSource, SnapshotOptions, StateKey, Theme, Zoom } from './player.js'
+export type { Camera, ChangeListener, Floor, HudParts, PlayerEventName, PlayerOptions, PlayerState, RadarSource, SnapshotOptions, StateKey, Theme, Zoom } from './player.js'
+export type { Piece } from './timeline.js'
 export { RadarclipPlayerElement } from './element.js'
 export * from '@radarclip/format'

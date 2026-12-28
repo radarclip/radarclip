@@ -1,0 +1,42 @@
+import type { Piece } from '@radarclip/player'
+import { expect, it } from 'vitest'
+import { Track } from '../src/track.js'
+
+const pieces: Piece[] = [
+  { kind: 'scene', from: 10, to: 20, watch: [0, 10] },
+  { kind: 'move', from: 20, to: 108, watch: [10, 11.8] },
+  { kind: 'scene', from: 108, to: 138, watch: [11.8, 41.8] },
+]
+
+it('gives a scene the width it takes to watch, and a move a small fixed space', () => {
+  const t = new Track(pieces, 0.1)
+  expect(t.edges.flat().map((x) => +x.toFixed(4))).toEqual([0, 0.225, 0.225, 0.325, 0.325, 1])
+  // A bar too narrow for its moves still shows the scenes.
+  expect(new Track(pieces, 0.9).edges[1][1]).toBeLessThan(0.6)
+})
+
+it('finds the moment under the knob again', () => {
+  const t = new Track(pieces, 0.1)
+  for (const time of [10, 13.5, 20, 21, 64, 107.9, 108, 120, 138]) expect(t.time(t.place(time))).toBeCloseTo(time, 6)
+  expect([t.time(-1), t.time(2)]).toEqual([10, 138].map((x) => expect.closeTo(x, 6)))
+})
+
+it('steps by what the viewer watches, so the arrow keys pass a move in two presses', () => {
+  const t = new Track(pieces, 0.1)
+  expect(t.step(12, 1)).toBeCloseTo(13)
+  expect(t.step(19.5, 1)).toBeCloseTo(20 + (0.5 / 1.8) * 88)
+  expect(t.step(t.step(20, 1), 1)).toBeCloseTo(108.2)
+  expect(t.step(108.2, -5)).toBeCloseTo(17)
+  expect([t.step(11, -5), t.step(137, 5)]).toEqual([10, 138].map((x) => expect.closeTo(x, 6)))
+})
+
+it('steps like the plain clock with a single scene', () => {
+  const t = new Track([{ kind: 'scene', from: -2.5, to: 30, watch: [0, 32.5] }], 0)
+  expect(t.step(4, 1)).toBeCloseTo(5)
+  expect(t.step(-2, -5)).toBeCloseTo(-2.5)
+})
+
+it('tells screen readers which scene it is in', () => {
+  const t = new Track(pieces, 0.1)
+  expect([t.text(20), t.text(60), t.text(108)]).toEqual(['Scene 1 of 2, 20.0 s', 'Between scenes 1 and 2', 'Scene 2 of 2, 108.0 s'])
+})
