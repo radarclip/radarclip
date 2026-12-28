@@ -1,6 +1,6 @@
 import { decode, stateAt, type Clip, type Detail, type Event, type Radar, type Replay } from '@radarclip/format'
 import { FollowCamera, landing, POP, RADIUS, type View } from './camera.js'
-import { floorTrack, nextFloor, type Floor } from './floors.js'
+import { floorPlan, nextFloor, type Floor } from './floors.js'
 import { drawFade, drawTravel, type MoveStyle } from './move.js'
 import { tidyScenes, Timeline, type Piece, type Place } from './timeline.js'
 
@@ -454,7 +454,7 @@ export class RadarclipPlayer {
   private line: Timeline | null = null
   /** The planned camera and floors, made when a frame first needs them. */
   private follow: FollowCamera | null = null
-  private floors: ((tick: number) => Floor) | null = null
+  private floors: ((tick: number, scene: number) => Floor) | null = null
   /** With the follow camera: the viewer's own view and the scene it holds for. */
   private own: { scene: number; view: View } | null = null
   private calm = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
@@ -1248,8 +1248,9 @@ export class RadarclipPlayer {
     if (this._camera === 'follow' || this._scenes) {
       // In a move the skipped time runs so fast that every trip on the stairs would flash: the
       // floor changes once, half way, from the scene before to the scene after.
-      this.floors ??= floorTrack(r, split)
-      floor = this.floors(place.kind === 'scene' ? this.tick : place.u < 0.5 ? place.a : place.b)
+      this.floors ??= floorPlan(r, split, this.timeline!.scenes)
+      floor = place.kind === 'scene' ? this.floors(this.tick, place.scene)
+        : place.u < 0.5 ? this.floors(place.a, place.scene) : this.floors(place.b, place.scene + 1)
     } else {
       const me = stateAt(r, r.clip.focus[0], this.tick)
       if (!me) return

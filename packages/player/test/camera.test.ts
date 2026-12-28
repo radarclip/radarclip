@@ -161,6 +161,15 @@ describe('follow camera', () => {
     expect(seen.length).toBeLessThanOrEqual(2)
   })
 
+  it('follows the next focus player when the first is dead before the scene begins', async () => {
+    // Everyone is below this split, so only a player without a floor of their own leaves the upper one.
+    const c = await fixture('nuke-r2-full'), radar = { ...NUKE, split_z: 5000 }
+    const dead = { ...c, players: c.players.map((q, i) => (i ? q : { ...q, track: { ...q.track, alive: [] } })), focus: [0, 1] }
+    const p = await player(dead, radar, [[0, 2]])
+    for (const t of [0, 1, 2]) { p.seek(t); expect(p.floor).toBe('lower') }
+    expect((await player({ ...dead, focus: [0] }, radar, [[0, 2]])).floor).toBe('upper')
+  })
+
   it('outlines what is on the other floor, which the still frame leaves out', async () => {
     const clip = await twoFloors()
     for (const [camera, drawn] of [['follow', true], ['fit', false]] as const) {
