@@ -60,6 +60,10 @@ const CSS = `
   .rail.scene.last { clip-path: inset(0 0 0 calc(var(--thumb) / 2 + var(--a) * (100% - var(--thumb))) round 3px); }
   .skip { position: absolute; top: calc(50% - 8px); left: calc(var(--thumb) / 2 + var(--f) * (100% - var(--thumb)));
     transform: translateX(-50%); pointer-events: none; fill: none; stroke: var(--radarclip-border, #5b6470); stroke-width: 1.5; }
+  /* Fast-forwarded: slanted cuts through the bar. */
+  .fast { position: absolute; top: calc(50% - 3px); height: 6px; pointer-events: none;
+    left: calc(var(--thumb) / 2 + var(--a) * (100% - var(--thumb))); width: calc((var(--b) - var(--a)) * (100% - var(--thumb)));
+    background: repeating-linear-gradient(115deg, transparent 0 3px, color-mix(in srgb, var(--radarclip-panel, #14171c) 70%, transparent) 3px 6px); }
   .skip.seen { stroke: var(--radarclip-me, #9d8cff); }
   @media (max-width: 480px) { .bar { gap: 5px; padding: 6px; } }
 `
@@ -76,6 +80,8 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
  * Or connect in code: `controls.target = playerElement`. Keyboard (on the player or the
  * controls): space/k play-pause, ←/→ ±1 s (shift ±5 s). A player with several `scenes` gets one bar
  * per scene; the keys then count seconds of watching, so they pass the skipped stretches quickly.
+ * With the action camera the bar runs evenly while the clip slows down and speeds up, and what is
+ * fast-forwarded is hatched.
  */
 export class RadarclipControlsElement extends HTMLElement {
   static observedAttributes = ['for']
@@ -83,7 +89,7 @@ export class RadarclipControlsElement extends HTMLElement {
   private el!: Record<'play' | 'range' | 'track' | 'speed' | 'floor' | 'zoom', HTMLElement>
   private _target?: RadarclipPlayerElement
   private cleanup: (() => void)[] = []
-  /** The timeline of several scenes; null while there is only one, which shows as a plain slider. */
+  /** The timeline of several scenes, or of one that changes speed; null for a plain slider. */
   private track: Track | null = null
   private resize?: ResizeObserver
 
@@ -219,18 +225,19 @@ export class RadarclipControlsElement extends HTMLElement {
     const range = this.el.range as HTMLInputElement
     const start = pieces[0]?.from ?? p.start, end = pieces.at(-1)?.to ?? p.end
     const way = (this.el.track.clientWidth || 400) - THUMB
-    const track = (this.track = pieces.length > 1 ? new Track(pieces, GAP / Math.max(1, way)) : null)
+    const track = (this.track = pieces.length > 1 || pieces[0]?.pace ? new Track(pieces, GAP / Math.max(1, way)) : null)
     range.min = String(track ? 0 : start)
     range.max = String(track ? 1 : end)
     range.step = track ? '0.0001' : '0.01'
     const span = end - start || 1
-    for (const el of this.el.track.querySelectorAll('.mark, .scene, .skip')) el.remove()
+    for (const el of this.el.track.querySelectorAll('.mark, .scene, .skip, .fast')) el.remove()
     ;(this.el.track.querySelector('.rail') as HTMLElement).hidden = !!track
     if (track) this.el.range.insertAdjacentHTML('beforebegin', track.edges
       .map(([a, b], i) => pieces[i].kind === 'move'
         ? SKIP.replace('<svg ', `<svg style="--f:${(a + b) / 2}" data-s="${pieces[i].to}" `)
         : `<div class="rail scene${i ? '' : ' first'}${i === pieces.length - 1 ? ' last' : ''}" style="--a:${a};--b:${b}"></div>`)
-      .join(''))
+      .join('') + pieces.flatMap((p) => p.fast ?? [])
+      .map(([a, b]) => `<div class="fast" style="--a:${track.place(a)};--b:${track.place(b)}"></div>`).join(''))
     this.el.track.insertAdjacentHTML('beforeend', c.marks
       .map((m) => ({ s: m.t / c.tickrate, label: m.label }))
       // A mark in a skipped stretch has no place on the bars.

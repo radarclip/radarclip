@@ -8,7 +8,26 @@ export interface Piece {
   to: number
   /** When it is watched at 1×, in seconds since the first scene began. */
   watch: [from: number, to: number]
+  /**
+   * With the action camera a scene doesn't play at one speed: points [clip second, second of
+   * watching] in order, to interpolate between. Left out where the scene plays at one speed.
+   */
+  pace?: readonly (readonly [clip: number, watch: number])[]
+  /** The parts of a scene that are fast-forwarded, in clip seconds; left out when there are none. */
+  fast?: readonly (readonly [from: number, to: number])[]
 }
+
+/** The speed of a clip that changes as it plays: seconds of watching at a tick, and back. */
+export interface Pace {
+  watched(tick: number): number
+  tick(watched: number): number
+  /** The fast-forwarded stretches, in ticks. */
+  fast: [number, number][]
+  /** Seconds a move takes. */
+  move: number
+}
+/** Clip seconds between two points of `Piece.pace`. */
+const POINT = 0.05
 
 /** Seconds a move takes: a camera move needs time to follow, a fade (reduced motion) less. */
 const MOVE = 1.8
@@ -54,10 +73,12 @@ export class Timeline {
   readonly scenes: [number, number][]
   private places: Place[] = []
   private rate: number
+  private pace: Pace | null
 
   /** `still`: moves are fades, for viewers who want less motion. */
-  constructor(r: Replay, scenes: [number, number][] | null, still: boolean) {
+  constructor(r: Replay, scenes: [number, number][] | null, still: boolean, pace: Pace | null = null) {
     this.rate = r.tickrate
+    this.pace = pace
     this.scenes = scenes ? scenes.map(([a, b]) => [a * r.tickrate, b * r.tickrate]) : [[r.start, r.end]]
     this.start = this.scenes[0][0]
     this.end = this.scenes[this.scenes.length - 1][1]
@@ -68,8 +89,16 @@ export class Timeline {
       this.pieces.push({ kind, from: a / r.tickrate, to: b / r.tickrate, watch: [w, (w += seconds)] })
     }
     this.scenes.forEach(([a, b], i) => {
-      if (i) add('move', i - 1, this.scenes[i - 1][1], a, still ? FADE : MOVE)
-      add('scene', i, a, b, (b - a) / r.tickrate)
+      if (i) add('move', i - 1, this.scenes[i - 1][1], a, still ? FADE : pace?.move ?? MOVE)
+      add('scene', i, a, b, pace ? pace.watched(b) - pace.watched(a) : (b - a) / r.tickrate)
+      if (!pace) return
+      const piece = this.pieces[this.pieces.length - 1], n = Math.max(1, Math.ceil((b - a) / r.tickrate / POINT))
+      piece.pace = Array.from({ length: n + 1 }, (_, k) => {
+        const t = a + ((b - a) * k) / n
+        return [t / r.tickrate, piece.watch[0] + pace.watched(t) - pace.watched(a)] as const
+      })
+      const fast = pace.fast.filter(([f, to]) => f < b && to > a).map(([f, to]) => [f / r.tickrate, to / r.tickrate] as const)
+      if (fast.length) piece.fast = fast
     })
   }
 
@@ -86,6 +115,18 @@ export class Timeline {
   at(tick: number): Place {
     const p = this.places[this.index(tick)]
     return { ...p, u: p.b > p.a ? Math.max(0, Math.min(1, (tick - p.a) / (p.b - p.a))) : 0 }
+  }
+
+  /** Seconds of watching (at 1×) since the first scene began. */
+  watched(tick: number): number {
+    const i = this.index(this.clamp(tick)), p = this.places[i], [w0, w1] = this.pieces[i].watch
+    if (p.kind === 'scene' && this.pace) return w0 + this.pace.watched(this.clamp(tick)) - this.pace.watched(p.a)
+    return p.b > p.a ? w0 + (w1 - w0) * Math.max(0, Math.min(1, (tick - p.a) / (p.b - p.a))) : w0
+  }
+
+  /** `seconds` of watching after a tick, within one scene. */
+  private play(tick: number, seconds: number) {
+    return this.pace ? this.pace.tick(this.pace.watched(tick) + seconds) : tick + seconds * this.rate
   }
 
   /** The nearest tick to begin at: itself inside a scene, else the start of the next scene. */
@@ -105,7 +146,7 @@ export class Timeline {
     const next = this.places[i + 1]
     const [w0, w1] = this.pieces[i].watch
     if (p.kind === 'scene') {
-      const to = tick + seconds * this.rate
+      const to = this.play(tick, seconds)
       if (to <= p.b || !next) return Math.min(to, p.b)
       const [n0, n1] = this.pieces[i + 1].watch
       return next.a + (ENTER / (n1 - n0)) * (next.b - next.a)
@@ -113,6 +154,6 @@ export class Timeline {
     const speed = (p.b - p.a) / (w1 - w0)
     const to = tick + seconds * speed
     // Past its end, the time left over plays on at normal speed.
-    return to < p.b ? to : Math.min(next.b, next.a + ((to - p.b) / speed) * this.rate)
+    return to < p.b ? to : Math.min(next.b, this.play(next.a, (to - p.b) / speed))
   }
 }

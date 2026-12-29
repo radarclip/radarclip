@@ -40,3 +40,13 @@ it('tells screen readers which scene it is in', () => {
   const t = new Track(pieces, 0.1)
   expect([t.text(20), t.text(60), t.text(108)]).toEqual(['Scene 1 of 2, 20.0 s', 'Between scenes 1 and 2', 'Scene 2 of 2, 108.0 s'])
 })
+
+it('runs evenly while the clip slows down and speeds up', () => {
+  const pace = [[0, 0], [4, 4], [10, 5], [11, 9]] as const // 6 s fast-forwarded in 1, then 1 s stretched to 4
+  const t = new Track([{ kind: 'scene', from: 0, to: 11, watch: [0, 9], pace }], 0)
+  expect([0, 4, 7, 10, 11].map((s) => t.place(s) * 9)).toEqual([0, 4, 4.5, 5, 9].map((x) => expect.closeTo(x, 6)))
+  for (const s of [0, 2, 6.5, 10.3, 11]) expect(t.time(t.place(s))).toBeCloseTo(s, 6)
+  expect(t.step(4, 1)).toBeCloseTo(10)
+  expect(t.step(11, -2)).toBeCloseTo(10.5)
+  expect(t.text(10)).toBe('10.0 s')
+})
