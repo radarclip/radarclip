@@ -87,3 +87,25 @@ export class Track {
     return scenes > 1 ? `Scene ${n} of ${scenes}, ${time.toFixed(1)} s` : `${time.toFixed(1)} s`
   }
 }
+
+/** A stretch worth watching, in seconds after freeze end like `player.seek`. */
+export type Part = readonly [from: number, to: number]
+
+/**
+ * Where parts of a clip sit on its plain bar, as shares (0…1): in order, cut to the clip, with
+ * overlapping ones merged. A short part is at least `min` wide, so it stays visible.
+ */
+export function placeParts(parts: readonly Part[], start: number, end: number, min = 0): [number, number][] {
+  const span = end - start || 1, out: [number, number][] = []
+  const inside = parts
+    .map(([a, b]): [number, number] => [(Math.max(start, a) - start) / span, (Math.min(end, b) - start) / span])
+    .filter(([a, b]) => b > a)
+    .map(([a, b]): [number, number] => (b - a >= min ? [a, b] : [Math.max(0, Math.min(a, 1 - min)), Math.min(1, a + min)]))
+    .sort((x, y) => x[0] - y[0])
+  for (const [a, b] of inside) {
+    const last = out[out.length - 1]
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b)
+    else out.push([a, b])
+  }
+  return out
+}

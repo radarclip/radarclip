@@ -93,6 +93,10 @@ travels, with "75 seconds later" over it. `p.pieces` lists the scenes and the mo
 controls draw one bar per scene from it. The viewer's own zoom holds until the scene ends. With
 `prefers-reduced-motion` each scene is a still frame that holds all of it, with a fade between.
 
+To point out what matters in a clip without cutting it, give the controls its parts:
+`controls.parts = [[12, 20]]` (seconds like `seek`, set with each `load`) draws them thick and in
+`--radarclip-me`, and the rest of the bar thin and grey. Playback doesn't change.
+
 For highlights, `camera: 'action'` stays close to the first focus player and every enemy they hit, shoot at
 or aim at, zooms and slows down at their kills, fast-forwards waits and cuts long ones with a whip pan
 ("+77 s"). It picks its scenes itself, so `scenes` does nothing with it; `p.pieces` lists them, with `pace`

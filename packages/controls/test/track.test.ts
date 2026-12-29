@@ -1,6 +1,6 @@
 import type { Piece } from '@radarclip/player'
 import { expect, it } from 'vitest'
-import { Track } from '../src/track.js'
+import { placeParts, Track } from '../src/track.js'
 
 const pieces: Piece[] = [
   { kind: 'scene', from: 10, to: 20, watch: [0, 10] },
@@ -49,4 +49,13 @@ it('runs evenly while the clip slows down and speeds up', () => {
   expect(t.step(4, 1)).toBeCloseTo(10)
   expect(t.step(11, -2)).toBeCloseTo(10.5)
   expect(t.text(10)).toBe('10.0 s')
+})
+
+it('places marked parts on the bar: in order, inside the clip, overlapping ones as one', () => {
+  expect(placeParts([[60, 80], [10, 20], [15, 30], [95, 140]], 0, 100)).toEqual([[0.1, 0.3], [0.6, 0.8], [0.95, 1]])
+  expect(placeParts([[-20, -5], [110, 120], [30, 30]], 0, 100)).toEqual([])
+})
+
+it('keeps a short part wide enough to see, also at the end of the bar', () => {
+  expect(placeParts([[50, 51], [99, 100]], 0, 100, 0.05).flat().map((x) => +x.toFixed(4))).toEqual([0.5, 0.55, 0.95, 1])
 })
