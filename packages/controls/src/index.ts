@@ -17,6 +17,10 @@ const ICON = {
 /** Width of the mark for a skipped stretch between two scenes (CSS px). */
 const GAP = 22
 const THUMB = 24
+/** Width of a cut through a fast-forwarded part of the bar, and of the space between two (CSS px). */
+const CUT = 3
+/** The width of as many whole cuts as fit into `px`, at least one. */
+const hatch = (px: number) => (2 * Math.max(1, Math.floor((px / CUT + 1) / 2)) - 1) * CUT
 const SKIP = `<svg class="skip" viewBox="0 0 22 16" width="${GAP}" height="16" aria-hidden="true"><path d="M8 3 5 13M12 3 9 13M16 3l-3 10"/></svg>`
 const CSS = `
   :host { display: block; color: var(--radarclip-fg, #e8ebef); font: 13px/1.4 Geist, system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -60,10 +64,11 @@ const CSS = `
   .rail.scene.last { clip-path: inset(0 0 0 calc(var(--thumb) / 2 + var(--a) * (100% - var(--thumb))) round 3px); }
   .skip { position: absolute; top: calc(50% - 8px); left: calc(var(--thumb) / 2 + var(--f) * (100% - var(--thumb)));
     transform: translateX(-50%); pointer-events: none; fill: none; stroke: var(--radarclip-border, #5b6470); stroke-width: 1.5; }
-  /* Fast-forwarded: slanted cuts through the bar. */
+  /* Fast-forwarded: slanted cuts through the bar. The box leans with them and is as wide as whole
+     cuts take (see hatch), so none is sliced at either end. */
   .fast { position: absolute; top: calc(50% - 3px); height: 6px; pointer-events: none;
-    left: calc(var(--thumb) / 2 + var(--a) * (100% - var(--thumb))); width: calc((var(--b) - var(--a)) * (100% - var(--thumb)));
-    background: repeating-linear-gradient(115deg, transparent 0 3px, color-mix(in srgb, var(--radarclip-panel, #14171c) 70%, transparent) 3px 6px); }
+    left: calc(var(--thumb) / 2 + var(--f) * (100% - var(--thumb))); transform: translateX(-50%) skewX(-25deg);
+    background: repeating-linear-gradient(to right, color-mix(in srgb, var(--radarclip-panel, #14171c) 70%, transparent) 0 ${CUT}px, transparent ${CUT}px ${2 * CUT}px); }
   .skip.seen { stroke: var(--radarclip-me, #9d8cff); }
   @media (max-width: 480px) { .bar { gap: 5px; padding: 6px; } }
 `
@@ -237,7 +242,8 @@ export class RadarclipControlsElement extends HTMLElement {
         ? SKIP.replace('<svg ', `<svg style="--f:${(a + b) / 2}" data-s="${pieces[i].to}" `)
         : `<div class="rail scene${i ? '' : ' first'}${i === pieces.length - 1 ? ' last' : ''}" style="--a:${a};--b:${b}"></div>`)
       .join('') + pieces.flatMap((p) => p.fast ?? [])
-      .map(([a, b]) => `<div class="fast" style="--a:${track.place(a)};--b:${track.place(b)}"></div>`).join(''))
+      .map(([from, to]) => [track.place(from), track.place(to)])
+      .map(([a, b]) => `<div class="fast" style="--f:${(a + b) / 2};width:${hatch((b - a) * way)}px"></div>`).join(''))
     this.el.track.insertAdjacentHTML('beforeend', c.marks
       .map((m) => ({ s: m.t / c.tickrate, label: m.label }))
       // A mark in a skipped stretch has no place on the bars.
