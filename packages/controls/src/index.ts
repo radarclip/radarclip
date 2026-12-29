@@ -1,5 +1,7 @@
 import type { PlayerState, RadarclipPlayerElement, StateKey } from '@radarclip/player'
-import { Track } from './track.js'
+import { placeParts, Track, type Part } from './track.js'
+
+export type { Part } from './track.js'
 
 const SPEEDS = [0.25, 0.5, 1, 2]
 const ICON = {
@@ -19,6 +21,8 @@ const GAP = 22
 const THUMB = 24
 /** Width of a cut through a fast-forwarded part of the bar, and of the space between two (CSS px). */
 const CUT = 3
+/** The narrowest a marked part gets: its own height, a dot (CSS px). */
+const PART = 10
 /** The width of as many whole cuts as fit into `px`, at least one. */
 const hatch = (px: number) => (2 * Math.max(1, Math.floor((px / CUT + 1) / 2)) - 1) * CUT
 const SKIP = `<svg class="skip" viewBox="0 0 22 16" width="${GAP}" height="16" aria-hidden="true"><path d="M8 3 5 13M12 3 9 13M16 3l-3 10"/></svg>`
@@ -69,6 +73,15 @@ const CSS = `
   .fast { position: absolute; top: calc(50% - 3px); height: 6px; pointer-events: none;
     left: calc(var(--thumb) / 2 + var(--f) * (100% - var(--thumb))); transform: translateX(-50%) skewX(-25deg);
     background: repeating-linear-gradient(to right, color-mix(in srgb, var(--radarclip-panel, #14171c) 70%, transparent) 0 ${CUT}px, transparent ${CUT}px ${2 * CUT}px); }
+  /* Marked parts: violet and thick, tinted until played; the rest of the bar turns thin and
+     grey, so the colour says what matters. Each part is the whole rail cut to its stretch, see .scene. */
+  .parts .rail { --rest: color-mix(in srgb, var(--radarclip-fg, #e8ebef) 20%, transparent); --done: color-mix(in srgb, var(--radarclip-fg, #e8ebef) 72%, var(--radarclip-panel, #14171c));
+    top: calc(50% - 1.5px); height: 3px; background: linear-gradient(to right, var(--done) var(--at), var(--rest) var(--at)); }
+  .parts .rail.part { --rest: color-mix(in srgb, var(--radarclip-me, #9d8cff) 55%, var(--radarclip-panel, #14171c)); --done: var(--radarclip-me, #9d8cff);
+    top: calc(50% - ${PART / 2}px); height: ${PART}px;
+    clip-path: inset(0 calc(100% - (var(--thumb) / 2 + var(--b) * (100% - var(--thumb)))) 0
+      calc(var(--thumb) / 2 + var(--a) * (100% - var(--thumb))) round ${PART / 2}px); }
+  .parts .mark { border-color: var(--radarclip-fg, #e8ebef); }
   .skip.seen { stroke: var(--radarclip-me, #9d8cff); }
   @media (max-width: 480px) { .bar { gap: 5px; padding: 6px; } }
 `
@@ -86,7 +99,7 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
  * controls): space/k play-pause, ←/→ ±1 s (shift ±5 s). A player with several `scenes` gets one bar
  * per scene; the keys then count seconds of watching, so they pass the skipped stretches quickly.
  * With the action camera the bar runs evenly while the clip slows down and speeds up, and what is
- * fast-forwarded is hatched.
+ * fast-forwarded is hatched. `controls.parts = [[12, 20]]` marks the stretches of a clip that matter.
  */
 export class RadarclipControlsElement extends HTMLElement {
   static observedAttributes = ['for']
@@ -97,6 +110,7 @@ export class RadarclipControlsElement extends HTMLElement {
   /** The timeline of several scenes, or of one that changes speed; null for a plain slider. */
   private track: Track | null = null
   private resize?: ResizeObserver
+  private _parts: readonly Part[] | null = null
 
   constructor() {
     super()
@@ -147,7 +161,7 @@ export class RadarclipControlsElement extends HTMLElement {
     if (typeof ResizeObserver !== 'undefined') {
       this.resize = new ResizeObserver(() => {
         const pl = p()
-        if (!this.track || !pl?.replay) return
+        if ((!this.track && !this._parts) || !pl?.replay) return
         this.timeline(pl.state)
         this.sync(pl.state)
       })
@@ -167,6 +181,23 @@ export class RadarclipControlsElement extends HTMLElement {
     if (!id || !this.isConnected) return
     const target = (this.getRootNode() as Document | ShadowRoot).getElementById?.(id) ?? document.getElementById(id)
     if (target) this.target = target as RadarclipPlayerElement
+  }
+
+  /**
+   * Stretches of the clip to point out on the bar, in seconds like `player.seek`; null for none. They
+   * only mark: playback and the length of the bar stay the same. They belong to one clip, so set them
+   * with each `load`. A bar of several scenes, or one that changes speed, shows none.
+   */
+  get parts(): readonly Part[] | null {
+    return this._parts
+  }
+
+  set parts(parts: readonly Part[] | null) {
+    this._parts = parts
+    const p = this._target?.player
+    if (!p?.replay) return
+    this.timeline(p.state)
+    this.sync(p.state)
   }
 
   get target() {
@@ -235,8 +266,11 @@ export class RadarclipControlsElement extends HTMLElement {
     range.max = String(track ? 1 : end)
     range.step = track ? '0.0001' : '0.01'
     const span = end - start || 1
-    for (const el of this.el.track.querySelectorAll('.mark, .scene, .skip, .fast')) el.remove()
+    for (const el of this.el.track.querySelectorAll('.mark, .scene, .skip, .fast, .part')) el.remove()
     ;(this.el.track.querySelector('.rail') as HTMLElement).hidden = !!track
+    const parts = track || !this._parts ? [] : placeParts(this._parts, start, end, PART / Math.max(1, way))
+    this.el.track.classList.toggle('parts', parts.length > 0)
+    this.el.range.insertAdjacentHTML('beforebegin', parts.map(([a, b]) => `<div class="rail part" style="--a:${a};--b:${b}"></div>`).join(''))
     if (track) this.el.range.insertAdjacentHTML('beforebegin', track.edges
       .map(([a, b], i) => pieces[i].kind === 'move'
         ? SKIP.replace('<svg ', `<svg style="--f:${(a + b) / 2}" data-s="${pieces[i].to}" `)
