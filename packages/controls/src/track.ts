@@ -6,9 +6,22 @@ export interface Spot {
   f: number
 }
 
+/** Reads points in order at `v` of their column `from`, as the value of column `to`. */
+function between(points: NonNullable<Piece['pace']>, from: 0 | 1, to: 0 | 1, v: number): number {
+  let lo = 0, hi = points.length - 1
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1
+    if (points[mid][from] <= v) lo = mid
+    else hi = mid
+  }
+  const a = points[lo], b = points[hi], f = b[from] > a[from] ? (v - a[from]) / (b[from] - a[from]) : 0
+  return a[to] + Math.max(0, Math.min(1, f)) * (b[to] - a[to])
+}
+
 /**
- * The timeline of a clip with several scenes. A scene is as wide as it takes to watch; a move takes
- * a fixed, small space. Positions are shares (0…1) of the way the knob travels.
+ * The timeline of a clip with several scenes, or with one that changes speed. A scene is as wide as
+ * it takes to watch; a move takes a fixed, small space. Positions are shares (0…1) of the way the
+ * knob travels.
  */
 export class Track {
   readonly pieces: readonly Piece[]
@@ -36,31 +49,41 @@ export class Track {
     return { index, f: p.to > p.from ? Math.max(0, Math.min(1, (time - p.from) / (p.to - p.from))) : 0 }
   }
 
+  /** How far through watching a piece a clip second is (0…1), and back: a scene of the action
+   * camera slows down and speeds up, everything else runs evenly. */
+  private played({ index, f }: Spot, time: number): number {
+    const p = this.pieces[index]
+    return p.pace ? (between(p.pace, 0, 1, time) - p.watch[0]) / (p.watch[1] - p.watch[0] || 1) : f
+  }
+  private at(p: Piece, f: number): number {
+    return p.pace ? between(p.pace, 1, 0, p.watch[0] + f * (p.watch[1] - p.watch[0])) : p.from + f * (p.to - p.from)
+  }
+
   /** Clip seconds to a share of the way, and back. */
   place(time: number): number {
-    const { index, f } = this.spot(time), [a, b] = this.edges[index]
-    return a + (b - a) * f
+    const spot = this.spot(time), [a, b] = this.edges[spot.index]
+    return a + (b - a) * this.played(spot, time)
   }
   time(place: number): number {
     let i = this.edges.findIndex(([, b]) => place <= b)
     if (i < 0) i = this.edges.length - 1
     const [a, b] = this.edges[i], p = this.pieces[i]
-    return p.from + (b > a ? Math.max(0, Math.min(1, (place - a) / (b - a))) : 0) * (p.to - p.from)
+    return this.at(p, b > a ? Math.max(0, Math.min(1, (place - a) / (b - a))) : 0)
   }
 
   /** The clip second that is watched `seconds` after (or before) another one. */
   step(time: number, seconds: number): number {
-    const { index, f } = this.spot(time), [w0, w1] = this.pieces[index].watch
+    const spot = this.spot(time), [w0, w1] = this.pieces[spot.index].watch
     const last = this.pieces[this.pieces.length - 1]
-    const w = Math.max(0, Math.min(last.watch[1], w0 + (w1 - w0) * f + seconds))
+    const w = Math.max(0, Math.min(last.watch[1], w0 + (w1 - w0) * this.played(spot, time) + seconds))
     const p = this.pieces.find((q) => w <= q.watch[1]) ?? last
-    return p.from + ((w - p.watch[0]) / (p.watch[1] - p.watch[0] || 1)) * (p.to - p.from)
+    return this.at(p, (w - p.watch[0]) / (p.watch[1] - p.watch[0] || 1))
   }
 
   /** What a screen reader says about a moment. */
   text(time: number): string {
     const { index } = this.spot(time), scenes = (this.pieces.length + 1) / 2, n = Math.floor(index / 2) + 1
     if (this.pieces[index].kind === 'move') return `Between scenes ${n} and ${n + 1}`
-    return `Scene ${n} of ${scenes}, ${time.toFixed(1)} s`
+    return scenes > 1 ? `Scene ${n} of ${scenes}, ${time.toFixed(1)} s` : `${time.toFixed(1)} s`
   }
 }

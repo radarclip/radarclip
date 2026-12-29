@@ -93,6 +93,13 @@ travels, with "75 seconds later" over it. `p.pieces` lists the scenes and the mo
 controls draw one bar per scene from it. The viewer's own zoom holds until the scene ends. With
 `prefers-reduced-motion` each scene is a still frame that holds all of it, with a fade between.
 
+For highlights, `camera: 'action'` stays close to the first focus player and every enemy they hit, shoot at
+or aim at, zooms and slows down at their kills, fast-forwards waits and cuts long ones with a whip pan
+("+77 s"). It picks its scenes itself, so `scenes` does nothing with it; `p.pieces` lists them, with `pace`
+(clip seconds to seconds of watching) and `fast` (the fast-forwarded parts) for controls of your own. A clip
+without focus players plays as with `'fit'`. With `prefers-reduced-motion` each scene is a still frame, with
+a fade between.
+
 Kill-feed icons are the game's own, loaded from jsDelivr. To serve them yourself, copy
 counter-strike-icons' `cs2/panorama/images/` (`icons/equipment/`, `hud/deathnotice/`) and set
 `RadarclipPlayer.iconResolver = gameIcons('https://your.host/cs2-icons/')`; `false` draws

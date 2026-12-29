@@ -4,7 +4,7 @@ import type { Timeline } from './timeline.js'
 /** Visible square of the radar: x, y, size in radar px. A canvas wider or taller than square shows more. */
 export type View = [x: number, y: number, size: number]
 /** Edges in radar px: left, right, top, bottom. */
-type Box = [number, number, number, number]
+export type Box = [number, number, number, number]
 
 /** What the player draws around a grenade, in world units. The HE's is where it still does ~20 HP (it reaches ~350, but only chips past ~240). */
 export const RADIUS = { smoke: 144, molotov: 120, he: 200, flash: 60 }
@@ -14,8 +14,8 @@ export const POP = 0.6
 /** Closest the camera goes, in world units. */
 const MIN_WORLD = 2200
 /** Share of the frame its content may fill: room for names below, the clock above, dots at the sides. */
-const FILL_W = 0.86
-const FILL_H = 0.8
+export const FILL_W = 0.86
+export const FILL_H = 0.8
 /** Samples per second of watching. */
 const RATE = 60
 /** Samples (3.3 s) ahead and behind the camera takes into account: it begins to move this early. */
@@ -36,6 +36,8 @@ const ease = (u: number) => {
   u = clamp(u, 0, 1)
   return u * u * (3 - 2 * u)
 }
+/** How much of the map a view of size 1 shows across and down, on a canvas `aspect` times as wide as it is high. */
+export const shapeOf = (aspect: number): [number, number] => [Math.max(1, aspect), Math.max(1, 1 / aspect)]
 const union = (a: Box, b: Box): Box => [Math.min(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.max(a[3], b[3])]
 const mix = (a: Box, b: Box, f: number) => a.map((v, i) => v + (b[i] - v) * f) as Box
 
@@ -182,11 +184,6 @@ export class FollowCamera {
     this.bounds = all.map((v, i) => (i % 2 ? (v > 1024 ? v + 24 : 1024) : v < 0 ? v - 24 : 0)) as Box
   }
 
-  /** How much of the map a view of size 1 shows across and down. */
-  private shape(aspect: number): [number, number] {
-    return [Math.max(1, aspect), Math.max(1, 1 / aspect)]
-  }
-
   /** Keeps a view on the map. What is on the map and in the view stays in it. */
   private place(cx: number, cy: number, size: number): View {
     const [l, r, t, b] = this.bounds
@@ -197,13 +194,13 @@ export class FollowCamera {
 
   /** The view around a box, with room at its edges. */
   private around([l, r, t, b]: Box, aspect: number): View {
-    const [w, h] = this.shape(aspect)
+    const [w, h] = shapeOf(aspect)
     return this.place((l + r) / 2, (t + b) / 2, Math.max((r - l) / (FILL_W * w), (b - t) / (FILL_H * h), this.min))
   }
 
   /** `v`, grown as little as it takes to hold a box. */
   private holding(v: View, box: Box, aspect: number): View {
-    const [w, h] = this.shape(aspect), pad = MOVE_PAD * v[2], b = this.bounds
+    const [w, h] = shapeOf(aspect), pad = MOVE_PAD * v[2], b = this.bounds
     const cx = v[0] + v[2] / 2, cy = v[1] + v[2] / 2
     const need: Box = [Math.max(b[0], box[0] - pad), Math.min(b[1], box[1] + pad), Math.max(b[2], box[2] - pad), Math.min(b[3], box[3] + pad)]
     const [l, r, t, d] = union([cx - (v[2] * w) / 2, cx + (v[2] * w) / 2, cy - (v[2] * h) / 2, cy + (v[2] * h) / 2], need)
