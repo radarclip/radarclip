@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readClip, readMatch, stateAt, decode, type Clip } from '@radarclip/format'
 import { expect, it } from 'vitest'
-import { RadarclipPlayer, type StateKey } from '../src/player.js'
+import { hudItems, RadarclipPlayer, type StateKey } from '../src/player.js'
 
 function recordingCanvas() {
   const texts: string[] = []
@@ -20,7 +20,7 @@ function recordingCanvas() {
     getContext: () => ctx, clientWidth: 400, clientHeight: 300, width: 0, height: 0, style: {},
     addEventListener() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
   } as unknown as HTMLCanvasElement
-  return { canvas, texts }
+  return { canvas, texts, ctx: ctx as Record<string, unknown> }
 }
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, '../../../spec/fixtures', name), 'utf8')
@@ -30,7 +30,7 @@ async function player(clip: Clip, select = true) {
   const rec = recordingCanvas()
   const p = new RadarclipPlayer(rec.canvas, { interactive: false, icon: false, select })
   await p.load(clip)
-  return { p, texts: rec.texts }
+  return { p, texts: rec.texts, ctx: rec.ctx }
 }
 
 it('selects a player and reports it in the state', async () => {
@@ -45,7 +45,7 @@ it('selects a player and reports it in the state', async () => {
   expect(p.selected).toBeNull()
 })
 
-it("shows the selected player's name and HP in the HUD", async () => {
+it("shows the selected player's HP in the HUD and their name on the map", async () => {
   const clip = await ancient()
   const { p, texts } = await player(clip)
   const t = 2900 / 64
@@ -93,7 +93,7 @@ it("lists the selected player's grenades from the match detail, in a fixed order
         // Without icons (icon: false) each grenade shows as a short word.
         const nades = texts.filter((s) => ['Smoke', 'Flash', 'HE', 'Molly', 'Inc', 'Decoy'].includes(s))
         expect(nades.filter((s) => s === 'Flash')).toHaveLength(2)
-        const order = ['Smoke', 'Flash', 'HE', 'Molly', 'Inc', 'Decoy']
+        const order = ['Molly', 'Inc', 'Decoy', 'Smoke', 'Flash', 'HE']
         expect([...nades].sort((a, b) => order.indexOf(a) - order.indexOf(b))).toEqual(nades)
         return
       }
@@ -126,7 +126,97 @@ it('shows grenades, kit and helmet from the clip itself, the same as from the ma
   const own = await hud(clip)
   expect(own).toEqual(await hud(round.clip, round.detail))
   expect(own.flat()).toEqual(expect.arrayContaining(['Smoke', 'Flash', 'Kit']))
-  expect((await hud(plain)).flat()).toEqual([])
+  // Without loadouts only the item in hand is left, and no kit.
+  const bare = await hud(plain)
+  expect(bare.every((items) => items.length <= 1)).toBe(true)
+  expect(bare.flat()).not.toContain('Kit')
+})
+
+it('lists every item once, with only the one in hand marked', () => {
+  const gear = ['AK-47', 'C4 Explosive', 'Flashbang', 'Flashbang', 'Glock-18', 'Smoke Grenade', 'knife_t']
+  const row = (held?: string, g = gear) => hudItems(g, held).map((i) => (i.held ? `[${i.item}]` : i.item))
+  expect(row('AK-47')).toEqual(['[AK-47]', 'Glock-18', 'knife_t', 'C4 Explosive', 'Smoke Grenade', 'Flashbang', 'Flashbang'])
+  expect(row('Flashbang')).toEqual(['AK-47', 'Glock-18', 'knife_t', 'C4 Explosive', 'Smoke Grenade', '[Flashbang]', 'Flashbang'])
+  // The knife is always there, so taking it out moves nothing.
+  expect(row('knife_t')).toEqual(['AK-47', 'Glock-18', '[knife_t]', 'C4 Explosive', 'Smoke Grenade', 'Flashbang', 'Flashbang'])
+  // Grenades in the game's order.
+  expect(row(undefined, ['High Explosive Grenade', 'Flashbang', 'Smoke Grenade', 'Decoy Grenade', 'Molotov']))
+    .toEqual(['Molotov', 'Decoy Grenade', 'Smoke Grenade', 'Flashbang', 'High Explosive Grenade'])
+  // A grenade just thrown can be in hand still when the loadout has lost it.
+  expect(row('Molotov', ['Glock-18'])).toEqual(['Glock-18', '[Molotov]'])
+  expect(row('AWP', [])).toEqual(['[AWP]'])
+  expect(row(undefined, [])).toEqual([])
+})
+
+it('keeps HP and armor in place whatever the player has', async () => {
+  const match = await readMatch(fixture('nuke-r1-2.radarclip-match.json'))
+  const round = match.rounds[1]
+  const at: { now: [number, number][] } = { now: [] }
+  const { p, ctx } = await player(round.clip)
+  await p.load(round.clip, round.detail)
+  // No icons here: keep the words that stand in for them as narrow as the icons are.
+  ctx.measureText = (s: string) => ({ width: [...s].length * (String(ctx.font).includes('Mono') ? 7 : 2) })
+  ctx.fillText = (text: string, x: number, y: number) => {
+    // The HUD's numbers are the only ones in Geist Mono at this size and height.
+    if (/^\d+$/.test(text) && String(ctx.font).includes('Mono') && y > 260) at.now.push([x, y])
+  }
+  const starts = new Set<string>()
+  let alive = 0
+  for (let ix = 0; ix < round.clip.players.length; ix++) {
+    p.select(ix)
+    for (let s = 0; s < 60; s += 3) {
+      at.now = []
+      p.seek(s)
+      if (at.now.length === 2) alive++
+      else expect(at.now).toHaveLength(1) // dead: a dimmed 0 where HP was
+      for (const [x, y] of at.now) starts.add(`${x.toFixed(2)}, ${y.toFixed(2)}`)
+    }
+  }
+  expect(alive).toBeGreaterThan(20)
+  expect([...starts]).toHaveLength(2)
+})
+
+it('marks each free grenade slot with a dot, only when the loadout is known', async () => {
+  const clip = await readClip(fixture('nuke-r2-full.radarclip.json'))
+  const plain: Clip = JSON.parse(JSON.stringify(clip))
+  delete plain.gear
+  for (const { track } of plain.players) { delete track.gear; delete track.helmet; delete track.kit }
+  const words = ['Smoke', 'Flash', 'HE', 'Molly', 'Inc', 'Decoy']
+  const seen = new Set<number>()
+  for (const c of [clip, plain]) {
+    const { p, ctx, texts } = await player(c)
+    let dots = 0, lastDot = 0, firstNade = Infinity
+    // Only the HUD's dots are this small.
+    ctx.arc = (x: number, _y: number, r: number) => { if (Math.abs(r - 1.25) < 0.01) { dots++; lastDot = x } }
+    const fill = ctx.fillText
+    ctx.fillText = (text: string, x: number, y: number) => {
+      if (words.includes(text)) firstNade = Math.min(firstNade, x)
+      fill(text, x, y)
+    }
+    const rep = decode(c)
+    for (let ix = 0; ix < c.players.length; ix++) {
+      p.select(ix)
+      for (let s = 0; s < 60; s += 3) {
+        dots = 0; lastDot = 0; firstNade = Infinity
+        texts.length = 0
+        p.seek(s)
+        const nades = texts.filter((x) => words.includes(x)).length
+        const alive = !!stateAt(rep, ix, Math.min(rep.end, Math.max(rep.start, s * rep.tickrate)))
+        expect(dots).toBe(c === clip && alive ? 4 - nades : 0)
+        expect(lastDot).toBeLessThan(firstNade) // filled from the right
+        if (c === clip && alive) seen.add(dots)
+      }
+    }
+  }
+  expect(seen.size).toBeGreaterThan(2)
+})
+
+it('clears the selection with a tap on a free spot', async () => {
+  const { p } = await player(await ancient())
+  p.seek(2900 / 64)
+  p.select(2)
+  ;(p as unknown as { tap(x: number, y: number): void }).tap(2, 2)
+  expect(p.selected).toBeNull()
 })
 
 it('clears the selection on a new clip', async () => {

@@ -286,8 +286,32 @@ const ITEM_ICON: Record<string, string> = {
   'High Explosive Grenade': 'hegrenade', 'Molotov': 'molotov', 'Incendiary Grenade': 'incgrenade', 'Decoy Grenade': 'decoy',
 }
 const itemIcon = (item: string) => ITEM_ICON[item] ?? (/knife|bayonet|karambit|daggers/i.test(item) ? 'knife' : undefined)
-/** Grenades in the selected player's HUD, one icon each, always in this order. */
-const NADE_ORDER = ['Smoke Grenade', 'Flashbang', 'High Explosive Grenade', 'Molotov', 'Incendiary Grenade', 'Decoy Grenade']
+/** Grenades in the selected player's HUD, one icon each, always in this order (the game's); the short word stands in for a missing icon. */
+const NADE_SHORT: Record<string, string> = { 'Molotov': 'Molly', 'Incendiary Grenade': 'Inc', 'Decoy Grenade': 'Decoy', 'Smoke Grenade': 'Smoke', 'Flashbang': 'Flash', 'High Explosive Grenade': 'HE' }
+const NADE_ORDER = Object.keys(NADE_SHORT)
+const PISTOLS = new Set(['USP-S', 'P2000', 'Glock-18', 'Desert Eagle', 'P250', 'Tec-9', 'Five-SeveN', 'CZ75-Auto', 'Dual Berettas', 'R8 Revolver'])
+const isKnife = (item: string) => itemIcon(item) === 'knife'
+/** Order of the HUD's items, like the game's slots: rifle, pistol, knife, Zeus, bomb, grenades. */
+const itemRank = (item: string) => {
+  if (PISTOLS.has(item)) return 1
+  if (isKnife(item)) return 2
+  if (item === 'Zeus x27') return 3
+  if (item === 'C4 Explosive') return 4
+  const nade = NADE_ORDER.indexOf(item)
+  return nade < 0 ? 0 : 5 + nade
+}
+/**
+ * What the HUD shows of a loadout, in order: everything the player carries, once, with the item in
+ * hand marked. Without a known loadout only the item in hand is left.
+ */
+export function hudItems(gear: readonly string[], held: string | undefined): { item: string; held: boolean }[] {
+  const items = [...gear]
+  // Also right after a throw, when the loadout has already lost the grenade still in hand.
+  if (held && !items.includes(held)) items.push(held)
+  items.sort((a, b) => itemRank(a) - itemRank(b))
+  const at = held ? items.indexOf(held) : -1
+  return items.map((item, i) => ({ item, held: i === at }))
+}
 /** The value of a detail change list (`[frame, value, …]`) at a frame. */
 const detailAt = (list: number[] | undefined, frame: number) => {
   let v: number | undefined
@@ -447,8 +471,8 @@ export class RadarclipPlayer {
    * click or tap opened it (it then stays until a pick or a click elsewhere).
    */
   private stack: { x: number; y: number; players: number[]; pinned: boolean } | null = null
-  /** The list's rows and the HUD's ✕ as drawn in the last frame (CSS px), for clicks. */
-  private targets: { box: [number, number, number, number]; index: number | null }[] = []
+  /** The list's rows as drawn in the last frame (CSS px), for clicks. */
+  private targets: { box: [number, number, number, number]; index: number }[] = []
   private stackBox: [number, number, number, number] | null = null
   private stackRow: number | null = null
   /** Label fades across frames (real time, so they finish while paused), by label key. */
@@ -2283,7 +2307,7 @@ export class RadarclipPlayer {
       y += H_ROW + 4 * k
     }
 
-    const playerW = this.drawSelected(f, k, pad)
+    const selected = this.drawSelected(f, k, pad)
     this.drawStack(f, k, pad)
 
     // Mark label: the latest labelled mark shows for a moment (3 s, longer for long notes so they
@@ -2308,18 +2332,22 @@ export class RadarclipPlayer {
       g.globalAlpha = alpha
       font(12, 500)
       const LINE = 16 * k
-      // Next to the selected player's HUD the label keeps to the rest of the width.
-      const lines = wrap(mark.label, W - 2 * pad - 30 * k - (playerW ? playerW + 16 * k : 0), MARK_LINES, (s) => g.measureText(s).width)
+      // Next to the selected player's HUD the label keeps to the rest of the width; where that is
+      // too narrow to read (a phone), it sits above the HUD's bottom row, next to the weapons.
+      const free = W - 2 * pad - 30 * k
+      const above = selected != null && free - selected.row - 16 * k < 160 * k
+      const lines = wrap(mark.label, free - (selected ? (above ? selected.stack : selected.row) + 16 * k : 0), MARK_LINES, (s) => g.measureText(s).width)
       const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 30 * k
       const h = 6 * k + lines.length * LINE
-      const top = H - pad - h
+      const bottom = H - pad - (above ? selected.rowH + 4 * k : 0)
+      const top = bottom - h
       if (jump) {
         // Grows from its corner, so it stays where it is.
         const grow = 1 + 0.45 * jump
         g.save()
-        g.translate(pad, H - pad)
+        g.translate(pad, bottom)
         g.scale(grow, grow)
-        g.translate(-pad, pad - H)
+        g.translate(-pad, -bottom)
       }
       pill(pad, top, w, h, 'rgba(20,23,28,.9)')
       if (glow) {
@@ -2344,31 +2372,33 @@ export class RadarclipPlayer {
   }
 
   /**
-   * The selected player, small in the bottom-right corner like the game's own HUD: name and ✕,
-   * then HP, armor and the weapon in hand, then one icon per grenade and the kit. No box: a dark
-   * fade from the corner and the text's shadow carry it. Returns its width (0 when none).
+   * The selected player in the bottom-right corner, laid out like the game's own HUD: rifle, pistol
+   * and knife stacked at the right edge, below them HP, armor and kit, then bomb and grenades. The
+   * item in hand is white, the rest dimmed, a free grenade slot a dot. Everything has a fixed place, so nothing moves with the
+   * numbers, the item in hand or what is missing. No name: the map shows it in full at the player.
+   * A dead player leaves a dimmed 0. No box: a dark fade from the corner and the shadow carry it.
+   * Returns how much of the width the bottom row and the stack above it take, null when none.
    */
-  private drawSelected(f: Frame, k: number, pad: number): number {
+  private drawSelected(f: Frame, k: number, pad: number): { row: number; stack: number; rowH: number } | null {
     const r = this.replay
     const { g, W, H } = f
     const t = f.tick
     if (f.live) this.targets = []
     const sel = f.live && f.hud.player && this._selectable ? this._selected : null
     const p = sel != null ? r.players[sel] : undefined
-    if (sel == null || !p) return 0
+    if (sel == null || !p) return null
     const st = stateAt(r, sel, t)
     const frame = Math.max(0, Math.round((t - r.start) / r.step))
     const d = this.detail?.players.length === r.players.length ? this.detail.players[sel] : undefined
     const gearIx = detailAt(d?.gear, frame)
     const gear = d ? (gearIx != null ? this.detail?.gear[gearIx] ?? [] : []) : st?.gear ?? []
-    const nades = gear.filter((i) => NADE_ORDER.includes(i)).sort((a, b) => NADE_ORDER.indexOf(a) - NADE_ORDER.indexOf(b))
     const kit = d ? detailAt(d.kit, frame) === 1 : !!st?.kit
     const helmet = d ? detailAt(d.helmet, frame) === 1 : !!st?.helmet
 
     const fade = 280 * k
     g.save()
     g.translate(W, H)
-    g.scale(1, 0.42)
+    g.scale(1, 0.55)
     const grad = g.createRadialGradient(0, 0, 0, 0, 0, fade)
     grad.addColorStop(0, 'rgba(6,8,10,.88)')
     grad.addColorStop(0.45, 'rgba(6,8,10,.58)')
@@ -2377,81 +2407,100 @@ export class RadarclipPlayer {
     g.fillRect(-fade, -fade, fade, fade)
     g.restore()
 
+    // Cross, armor, kit and the digits next to them are all this tall.
+    const STAT = 11 * k
     type Part = { w: number; draw: (x: number, cy: number) => void }
-    const disp = (size: number, weight: number) => (g.font = `${weight} ${size * k}px ${DISPLAY}`)
-    const word = (s: string, size: number, weight: number, color: string): Part => {
-      disp(size, weight)
-      return { w: g.measureText(s).width, draw: (x, cy) => { disp(size, weight); g.fillStyle = color; g.fillText(s, x, cy) } }
+    // Text centred on what is visible of its digits, not on the font's line box (that one leaves
+    // them a good pixel too high next to an icon).
+    const word = (s: string, size: number, weight: number, color: string, family = DISPLAY, alpha = 1): Part => {
+      const font = `${weight} ${size * k}px ${family}`
+      g.font = font
+      const { actualBoundingBoxAscent: up = 0.71 * size * k, actualBoundingBoxDescent: down = 0 } = g.measureText('0')
+      const drop = (up - down) / 2
+      return { w: g.measureText(s).width, draw: (x, cy) => { g.font = font; g.globalAlpha = alpha; g.fillStyle = color; g.fillText(s, x, cy + drop); g.globalAlpha = 1 } }
     }
     // A game icon at height h, else the item's name in small type.
     const item = (icon: string | undefined, fallback: string, h: number, alpha = 1): Part => {
       const img = icon ? this.icon(icon) : null
-      if (!img || !img.naturalWidth) return word(fallback, 11, 600, this.theme.muted)
+      if (!img || !img.naturalWidth) return word(fallback, 11, 600, this.theme.fg, DISPLAY, alpha)
       const w = (img.naturalWidth / img.naturalHeight) * h
       return { w, draw: (x, cy) => { g.globalAlpha = alpha; g.drawImage(img, x, cy - h / 2, w, h); g.globalAlpha = 1 } }
     }
     const cross = (color: string): Part => {
-      const s = 11 * k, b = s / 3
+      const s = STAT, b = s / 3
       return { w: s, draw: (x, cy) => { g.fillStyle = color; g.fillRect(x + b, cy - s / 2, b, s); g.fillRect(x, cy - b / 2, s, b) } }
     }
     const right = W - pad - 2 * k
     const ROW = 19 * k
-    let width = 0
-    let cy = H - pad - ROW / 2
-    // Right-aligned, from the bottom row up.
-    const row = (parts: Part[], gap: number) => {
-      const w = parts.reduce((a, p) => a + p.w, 0) + gap * (parts.length - 1)
-      let x = right - w
+    const base = H - pad - ROW / 2
+    const width = (parts: Part[], gap: number) => parts.reduce((a, p) => a + p.w, 0) + gap * Math.max(0, parts.length - 1)
+    // Parts next to each other, ending at `end`, `line` rows above the bottom one.
+    const row = (parts: Part[], gap: number, end: number, line: number) => {
+      let x = end - width(parts, gap)
       for (const part of parts) {
-        part.draw(x, cy)
+        part.draw(x, base - line * ROW)
         x += part.w + gap
       }
-      width = Math.max(width, w)
-      cy -= ROW
-      return right - w
     }
     g.save()
-    g.textBaseline = 'middle'
+    g.textBaseline = 'alphabetic'
     g.textAlign = 'left'
     g.shadowColor = 'rgba(0,0,0,.7)'
     g.shadowBlur = 2 * k
     g.shadowOffsetY = 1 * k
-    if (st && (nades.length || kit)) {
-      const SHORT: Record<string, string> = { 'Smoke Grenade': 'Smoke', 'Flashbang': 'Flash', 'High Explosive Grenade': 'HE', 'Molotov': 'Molly', 'Incendiary Grenade': 'Inc', 'Decoy Grenade': 'Decoy' }
-      row([...nades.map((n) => item(itemIcon(n), SHORT[n] ?? n, 13 * k, 0.85)), ...(kit ? [item('defuser', 'Kit', 13 * k, 0.85)] : [])], 6 * k)
+    // An icon and its number in a slot that fits three digits. The number starts at a fixed place
+    // and the icon ends right before it, so neither moves while the number loses digits.
+    const stat = (icon: Part, iconW: number, value: number, color: string): Part => {
+      const num = word(String(value), 15, 600, color, MONO)
+      const w = iconW + 4 * k + g.measureText('000').width
+      return { w, draw: (x, cy) => { icon.draw(x + iconW - icon.w, cy); num.draw(x + iconW + 4 * k, cy) } }
     }
-    if (st) {
-      const hpColor = st.hp < 30 ? DANGER : this.theme.fg
-      // 4px inside a group (icon and number), 10px between HP, armor and weapon.
-      const space: Part = { w: 2 * k, draw: () => {} }
-      const parts = [cross(hpColor), word(String(st.hp), 15, 600, hpColor)]
-      if (st.armor > 0) parts.push(space, item(helmet ? 'armor_helmet' : 'kevlar', '', 11 * k, 0.8), word(String(st.armor), 15, 600, this.theme.muted))
-      if (st.weapon) parts.push(space, item(itemIcon(st.weapon), st.weapon, 14 * k))
-      row(parts, 4 * k)
-    }
-    // The name, in the side colour (muted once they are dead), and ✕ to clear.
-    const X = 10 * k
-    const close: Part = {
-      w: X,
-      draw: (x, y) => {
-        g.strokeStyle = this.theme.muted
-        g.lineWidth = 2 * k
-        g.lineCap = 'round'
+    const DIM = 0.38
+    const faint = withAlpha(this.theme.muted, 0.6)
+    const items = st ? hudItems(gear, st.weapon) : []
+    const parts = (from: number, to: number) => items.filter((i) => itemRank(i.item) >= from && itemRank(i.item) <= to)
+      .map((i) => item(itemIcon(i.item), NADE_SHORT[i.item] ?? (i.item === 'C4 Explosive' ? 'C4' : i.item), (isKnife(i.item) ? 11 : 14) * k, i.held ? 1 : DIM))
+    // One line per slot; a missing one stays empty. The Zeus shares the knife's, left of it.
+    row(parts(0, 0), 7 * k, right, 3)
+    row(parts(1, 1), 7 * k, right, 2)
+    row(parts(2, 3).reverse(), 7 * k, right, 1)
+    // Four grenade slots as wide as the widest icon, filled from the right; a dot marks a free one.
+    // A loadout is never empty (there is always a knife): without one nothing is known to be free.
+    const nades = parts(5, Infinity)
+    const SLOTS = Math.max(4, nades.length), SLOT_GAP = 5 * k
+    const slotW = Math.max(13.5 * k, ...nades.map((n) => n.w))
+    const slotsW = SLOTS * slotW + (SLOTS - 1) * SLOT_GAP
+    const known = !!st && gear.length > 0
+    for (let i = 0; i < SLOTS; i++) {
+      const mid = right - slotsW + i * (slotW + SLOT_GAP) + slotW / 2
+      const nade = nades[i - (SLOTS - nades.length)]
+      if (nade) nade.draw(mid - nade.w / 2, base)
+      else if (known) {
+        g.fillStyle = withAlpha(this.theme.fg, DIM)
         g.beginPath()
-        g.moveTo(x + 2 * k, y - X / 2 + 2 * k)
-        g.lineTo(x + X - 2 * k, y + X / 2 - 2 * k)
-        g.moveTo(x + X - 2 * k, y - X / 2 + 2 * k)
-        g.lineTo(x + 2 * k, y + X / 2 - 2 * k)
-        g.stroke()
-      },
+        g.arc(mid, base, 1.25 * k, 0, Math.PI * 2)
+        g.fill()
+      }
     }
-    const nameY = cy
-    row([word(p.name, 15, 700, st ? this.sideColor(sel) : this.theme.muted), close], 8 * k)
+    // The bomb left of them, without a dot: most players never carry it.
+    const bomb = parts(4, 4)
+    row(bomb, 0, right - slotsW - 7 * k, 0)
+    const UTIL_W = Math.max(94 * k, slotsW + (bomb.length ? 7 * k + width(bomb, 0) : 0))
+    const hpColor = !st ? faint : st.hp < 30 ? DANGER : this.theme.fg
+    const hp = cross(hpColor)
+    const armor = item(helmet ? 'armor_helmet' : 'kevlar', '', STAT, st?.armor ? 0.8 : 0.35)
+    const hpStat = stat(hp, hp.w, st?.hp ?? 0, hpColor)
+    // Slots fit the wider armor icon, the one with the helmet (48.75 × 32), and the kit (36 × 32).
+    const armorStat = stat(armor, (48.75 / 32) * STAT, st?.armor ?? 0, st?.armor ? this.theme.muted : faint)
+    const KIT = (36 / 32) * STAT
+    const kitEnd = right - UTIL_W - 8 * k
+    const armorEnd = kitEnd - KIT - 8 * k
+    const hpEnd = armorEnd - armorStat.w - 10 * k
+    if (st && kit) row([item('defuser', 'Kit', STAT, 0.8)], 0, kitEnd, 0)
+    if (st) row([armorStat], 0, armorEnd, 0)
+    row([hpStat], 0, hpEnd, 0)
     g.restore()
-    // The ✕ takes clicks and taps over a 32px square.
-    const cx = (right - X / 2) / f.dpr, ccy = nameY / f.dpr
-    this.targets.push({ box: [cx - 16, ccy - 16, cx + 16, ccy + 16], index: null })
-    return width
+    return { row: W - pad - (hpEnd - hpStat.w), stack: Math.max(48 * k, width(parts(0, 0), 7 * k), width(parts(2, 3), 7 * k)), rowH: ROW }
   }
 
   /** Players stacked under the pointer, as a list to pick from (with `select`). */
