@@ -59,6 +59,23 @@ it('stops the bomb timer in defuse green on the time that was left', async () =>
   expect(after.texts).toContainEqual({ text: '0:12', color: DEFUSE })
 })
 
+it('keeps the clock on 0:00 when the plant came after time ran out', async () => {
+  // The same round without its defuse, planted 0.4 s after 1:55 and with the clip reaching past it.
+  const late = async (winner: 'CT' | 'T') => {
+    const clip = await nuke()
+    clip.events = clip.events.filter((e) => !['plant', 'planting', 'defuse', 'defusing', 'explode'].includes(e.type))
+    const t = Math.round(115.4 * clip.tickrate)
+    clip.start += t + clip.tickrate - (clip.start + (clip.frames - 1) * clip.step)
+    clip.events.push({ type: 'plant', t, by: 5, x: 0, y: 0, z: 0 } as Clip['events'][number])
+    return at({ ...clip, winner }, 116)
+  }
+  const red = (r: Awaited<ReturnType<typeof late>>) => r.texts.filter((x) => x.color === BOMB).map((x) => x.text)
+  const lost = await late('CT')
+  expect(lost.texts.map((x) => x.text)).toContain('0:00')
+  expect(red(lost)).toEqual([])
+  expect(red(await late('T'))).toContain('0:40')
+})
+
 it('shows an attempt given up for a moment, then lets it go', async () => {
   const clip = await nuke()
   // The same round with a fake: an attempt with a kit, let go after one second.
