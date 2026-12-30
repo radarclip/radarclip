@@ -2165,7 +2165,10 @@ export class RadarclipPlayer {
     let clockRight = 0, clockBottom = 0
     g.lineJoin = 'round'
     if (hud.clock) {
-      const left = bomb ? BOMB_TIME - ((bomb.at ?? t) - bomb.planted) / r.tickrate : ROUND_TIME - t / r.tickrate
+      // A plant finished after time ran out no longer counts: the clock stays on 0:00.
+      const late = bomb && r.clip.winner === 'CT' && bomb.planted > ROUND_TIME * r.tickrate && !r.events.some((e) => e.type === 'defuse')
+      const ticking = late ? null : bomb
+      const left = ticking ? BOMB_TIME - ((ticking.at ?? t) - ticking.planted) / r.tickrate : ROUND_TIME - t / r.tickrate
       const main = clock(left)
       const sub = `R${r.clip.round}`
       const cx0 = pad + 2 * k
@@ -2175,7 +2178,7 @@ export class RadarclipPlayer {
       g.lineWidth = 3 * k
       g.strokeStyle = this.theme.bg
       g.strokeText(main, cx0, pad + 14 * k)
-      g.fillStyle = bomb ? BOMB[bomb.state ?? 'planted'] : this.theme.fg
+      g.fillStyle = ticking ? BOMB[ticking.state ?? 'planted'] : this.theme.fg
       g.fillText(main, cx0, pad + 14 * k)
       g.font = `600 ${11 * k}px ${DISPLAY}`
       const wSub = g.measureText(sub).width
