@@ -1272,7 +1272,7 @@ export class RadarclipPlayer {
   private drawAction(W: number, H: number) {
     const action = this.acting, r = this.replay
     if (!action || this.calm?.matches || !W || !H) return
-    const { k, age } = action.forward(this.tick)
+    const { k, age, speed } = action.forward(this.tick)
     if (k > 0.002) {
       // The way of the last seconds, longer the stronger the look is.
       const back = (0.3 + 0.7 * k) * WAY * r.tickrate
@@ -1280,7 +1280,7 @@ export class RadarclipPlayer {
         color: this.color(p.index),
         pts: this.way(p.index, Math.max(r.start, this.tick - back), back / 24),
       }))
-      drawForward(this.ctx, W, H, { k, age, now: this.timeline!.watched(this.tick), speed: action.speed, trails, font: DISPLAY })
+      drawForward(this.ctx, W, H, { k, age, now: this.timeline!.watched(this.tick), speed, trails, font: DISPLAY })
     }
   }
 
