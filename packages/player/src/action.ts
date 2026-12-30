@@ -14,10 +14,12 @@ const AIM_FAR = 2000
 const AIM_FOR = 0.5
 /** Degrees off a shot within which its target is looked for. */
 const SHOT = 10
-/** A stretch without a fight is fast-forwarded from this long (s), and cut from CUT on. */
+/** A stretch without a fight is fast-forwarded from this long (s), and cut when longer than CUT. */
 const WAIT = 3.5
-const CUT = 12
+const CUT = 20
+/** How fast at least, and for how long at most (s of watching): a longer wait runs faster. */
 const FAST = 6
+const FAST_FOR = 2.5
 /** Speed at a kill, and at the clip's last one. */
 const SLOW = 0.28
 const SLOW_LAST = 0.11
@@ -83,6 +85,8 @@ export class ActionCamera implements Pace {
   /** What plays, in clip seconds; the time between two scenes is cut. */
   readonly scenes: [number, number][]
   readonly fast: [number, number][]
+  /** How fast each of them runs. */
+  private speeds: number[]
   readonly move = WHIP
   private r: Replay
   private radar: Radar
@@ -108,14 +112,16 @@ export class ActionCamera implements Pace {
     this.crew = r.clip.focus.filter((p) => r.players[p]?.side === side)
     const beats = this.beats()
     const waits = this.waits(beats)
-    this.fast = waits.filter((w) => !w.cut).map(({ a, b }) => [this.tickAt(a), this.tickAt(b)])
+    const forwards = waits.filter((w) => !w.cut)
+    this.fast = forwards.map(({ a, b }) => [this.tickAt(a), this.tickAt(b)])
+    this.speeds = forwards.map(({ a, b }) => Math.max(FAST, (b - a) / FAST_FOR))
     this.findFoes(beats)
 
     const len = this.len, n = Math.ceil(len / DT) + 1
     const last = this.kills[this.kills.length - 1]
     const speed = smooth(Array.from({ length: n }, (_, i) => {
       const s = i * DT
-      let v = waits.some((w) => !w.cut && s >= w.a && s < w.b) ? FAST : 1
+      let v = this.speeds[forwards.findIndex((w) => s >= w.a && s < w.b)] ?? 1
       for (const k of this.kills) if (s > k.t - LEAD && s < k.t + TAIL) v = Math.min(v, k === last ? SLOW_LAST : SLOW)
       return Math.log(v)
     }), 0.09 / DT)
@@ -123,7 +129,7 @@ export class ActionCamera implements Pace {
     for (let i = 1; i < n; i++) this.played.push(this.played[i - 1] + DT / Math.exp((speed[i - 1] + speed[i]) / 2))
 
     this.scenes = []
-    let from = 0
+    let from = this.opening(beats)
     for (const w of waits) if (w.cut) {
       this.scenes.push([from, w.a])
       from = w.b
@@ -180,12 +186,18 @@ export class ActionCamera implements Pace {
     return beats.sort((a, b) => a.t - b.t)
   }
 
-  /** Stretches with nothing going on. A clip without a single beat plays through: nothing says what it is about. */
+  /** Where the clip opens: at its start, or shortly before the first beat when that is a wait away.
+   * A cut or fast forward right after the start would come before the viewer knows where they are. */
+  private opening(beats: Beat[]): number {
+    const at = beats.length ? beats[0].t - CONTEXT : 0
+    return at >= WAIT ? at : 0
+  }
+
+  /** Stretches with nothing going on after the first beat. A clip without a single beat plays through: nothing says what it is about. */
   private waits(beats: Beat[]): { a: number; b: number; cut: boolean }[] {
     if (!beats.length) return []
     const { len } = this, out: { a: number; b: number; cut: boolean }[] = []
     const add = (a: number, b: number) => b - a >= WAIT && out.push({ a, b, cut: b - a > CUT })
-    add(0.8, beats[0].t - CONTEXT)
     beats.slice(1).forEach((x, i) => add(beats[i].t + HOLD + 0.5, x.t - CONTEXT))
     add(beats[beats.length - 1].t + HOLD + 0.5, len - 1.5)
     return out
@@ -354,20 +366,19 @@ export class ActionCamera implements Pace {
     return [clamp(x - size / 2, 0, 1024 - size), clamp(y - size / 2, 0, 1024 - size), size]
   }
 
-  /** How strong the look of fast forward is (0…1), and for how long it has been there (s). It fades
+  /** How strong the look of fast forward is (0…1), for how long it has been there (s), and the
+   * speed its label says. It fades
    * in and out by itself over the edges of the stretch, however suddenly the speed changes. */
-  forward(tick: number): { k: number; age: number } {
+  forward(tick: number): { k: number; age: number; speed: number } {
     const at = this.watched(tick), soft = (u: number) => { const c = clamp(u, 0, 1); return c * c * c * (c * (6 * c - 15) + 10) }
-    let best = { k: 0, age: 0 }
-    for (const [a, b] of this.fast) {
+    let best = { k: 0, age: 0, speed: FAST }
+    for (const [i, [a, b]] of this.fast.entries()) {
       const from = this.watched(a) - FADE * 0.5, to = this.watched(b) + FADE * 0.6
       const k = Math.min(soft((at - from) / FADE), soft((to - at) / (FADE * 1.2)))
-      if (k > best.k) best = { k, age: at - from }
+      if (k > best.k) best = { k, age: at - from, speed: Math.round(this.speeds[i]) }
     }
     return best
   }
-  /** How fast a fast-forwarded stretch runs, for its label. */
-  readonly speed = FAST
 }
 /** Seconds the look of fast forward takes to come in. */
 const FADE = 0.7

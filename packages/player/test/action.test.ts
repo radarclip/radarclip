@@ -177,10 +177,35 @@ describe('action camera', () => {
     expect(p.pieces[0].watch[1]).toBeCloseTo(await LEN(), 1)
   })
 
+  it('runs a longer wait faster, so none is watched for more than about 2.5 s', async () => {
+    const p = await player(await round([5, 24, 40])), [a, b] = p.pieces[0].fast![0]
+    expect(p.pieces.length).toBe(1)
+    expect([a - p.start, b - p.start]).toEqual([expect.closeTo(5.95, 1), expect.closeTo(21.5, 1)])
+    const at = (s: number) => p.pieces[0].pace!.find(([clip]) => clip >= s)![1]
+    expect(at(b) - at(a)).toBeGreaterThan(2.2)
+    expect(at(b) - at(a)).toBeLessThan(3)
+    calls = []
+    p.seek(p.start + 14)
+    expect(calls.some((c) => c.name === 'fillText' && c.args[0] === '6')).toBe(true)
+    const q = await player(await round([5, 27, 40]))
+    calls = []
+    q.seek(q.start + 15)
+    expect(calls.some((c) => c.name === 'fillText' && c.args[0] === '7')).toBe(true)
+  })
+
+  it('opens shortly before the first fight, never with a cut or fast forward', async () => {
+    for (const first of [9, 30]) {
+      const p = await player(await round([first, first + 3])), piece = p.pieces[0]
+      expect(piece.from - p.start).toBeCloseTo(first - 2.5, 1)
+      expect(piece.fast?.some(([a]) => a < p.start + first)).toBeFalsy()
+      p.seek(p.start)
+      expect(p.time).toBeCloseTo(p.start + first - 2.5, 1)
+    }
+  })
+
   it('goes by the marks when the player does nothing the clip knows', async () => {
     const p = await player(await round([], (at) => ({ marks: [{ t: at(30), label: 'Flash' }] })))
-    expect(p.pieces[0].kind).toBe('scene')
-    expect(p.pieces[1]).toMatchObject({ kind: 'move', to: expect.closeTo(p.start + 27.5, 1) })
+    expect(p.pieces[0]).toMatchObject({ kind: 'scene', from: expect.closeTo(p.start + 27.5, 1) })
   })
 
   it('plays a clip without a focus player like the still frame', async () => {
